@@ -35,7 +35,10 @@ final class AtlasScene {
     private let atlasSymbolPos: [String: CGPoint]
     private let usesSemanticSpans: Bool
 
+    static let readingPrefix = "atlas:reading:"
+
     private let symbolGraph: SymbolGraphIndex
+    private let reviewSteps: [AtlasReviewStep]
     private var cachedNeighborhood: SymbolNeighborhood? {
         // note: whenever the graph layout is invalidated or rebuilt, edges must rebuild too
         didSet { lastRenderedGraphSymbol = nil }
@@ -203,6 +206,7 @@ final class AtlasScene {
         self.graphGlyphMaterial = GlyphAtlas.shared.makeMaterial()
 
         self.symbolGraph = SymbolGraphIndex(index: index)
+        self.reviewSteps = index.review ?? []
     }
 
     // MARK: - Public Contract
@@ -405,6 +409,19 @@ final class AtlasScene {
             case .incoming: roleText = "caller"
             case .outgoing: roleText = "callee"
             case .bidirectional: roleText = "mutual"
+            }
+            if graphSymbol.hasPrefix(Self.readingPrefix) {
+                let locText = node.line.map { "\(node.filePath):\($0)" } ?? (node.filePath.isEmpty ? "external" : node.filePath)
+                return AtlasHoverInfo(
+                    target: .graphNode(id: id),
+                    name: node.name,
+                    kind: node.kind.isEmpty ? roleText : node.kind,
+                    location: locText,
+                    hint: "Click to zoom to block",
+                    accentColor: node.kindColor,
+                    highlightWorldRect: node.frame,
+                    isClickable: true
+                )
             }
             let hasSource = position(of: id, graphSymbol: nil) != nil
             let locText: String
@@ -752,6 +769,11 @@ final class AtlasScene {
         if symbolID.hasPrefix("atlas:flow:") {
             built = symbolGraph.flow(
                 mode: String(symbolID.dropFirst("atlas:flow:".count)), expanded: expandedGraphNodes)
+        } else if symbolID.hasPrefix(Self.readingPrefix) {
+            let stepID = String(symbolID.dropFirst(Self.readingPrefix.count))
+            built = reviewSteps.first(where: { $0.id == stepID }).flatMap {
+                symbolGraph.reading($0, expanded: expandedGraphNodes)
+            }
         } else if symbolID == SymbolGraphIndex.reviewMapID {
             built = symbolGraph.reviewMap(
                 steps: reviewMapState.steps, current: reviewMapState.current, visited: reviewMapState.visited)
@@ -918,6 +940,10 @@ final class AtlasScene {
         let drawTextured = 220 * scale >= 38
         var renderedCount = 0
 
+        let isFlow = symbolID.hasPrefix("atlas:flow:")
+        let isReading = symbolID.hasPrefix(Self.readingPrefix)
+        let useFlowTitle = isFlow || isReading
+
         for nodeData in graph.nodes where transition != nil || nodeData.frame.intersects(visibleRect) {
             if let sourceBlock = nodeData.sourceBlock, !sourceBlock.lines.isEmpty {
                 // note: source blocks always render as real code sheets (strips + glyphs + header), never one-line cards
@@ -925,7 +951,7 @@ final class AtlasScene {
                     renderedCount += 1
                     let key = CacheKey.graphSourceSheet(
                         // note: the header text is baked into the sheet, so it is part of the identity
-                        "\(nodeData.id)|\(nodeData.badgeText ?? "")|\(nodeData.foldLabel ?? "")",
+                        "\(nodeData.id)|\(nodeData.badgeText ?? "")|\(nodeData.foldLabel ?? "")\(isReading ? "|r|\(nodeData.subtitle ?? "")" : "")",
                         nodeData.role,
                         Int(nodeData.frame.width.rounded()),
                         Int(nodeData.frame.height.rounded()),
@@ -937,11 +963,13 @@ final class AtlasScene {
                             frame: nodeData.frame,
                             role: nodeData.role,
                             source: sourceBlock,
-                            badgeText: nodeData.role == .focus
+                            badgeText: (!useFlowTitle && nodeData.role == .focus)
                                 ? nodeData.badgeText : Self.joinTags(nodeData.badgeText, nodeData.foldLabel),
-                            subtitle: nodeData.role == .focus
+                            subtitle: (!useFlowTitle && nodeData.role == .focus)
                                 ? Self.joinTags(nodeData.subtitle, nodeData.foldLabel) : nodeData.subtitle,
-                            flowTitle: symbolID.hasPrefix("atlas:flow:") ? nodeData.subtitle : nil,
+                            flowTitle: useFlowTitle ? nodeData.subtitle : nil,
+                            remapRealLines: !isReading,
+                            headerLine: isReading ? nodeData.line : nil,
                             stripMaterial: self.graphStripMaterial,
                             glyphMaterial: self.graphGlyphMaterial
                         )
@@ -1823,10 +1851,15 @@ private extension AtlasScene {
             graph: graph
         )
 
-        if let graphSymbol, graphSymbol.hasPrefix("atlas:flow:"), let flowGraph = neighborhood(for: graphSymbol) {
+        if let graphSymbol,
+           let mode = graphSymbol.hasPrefix("atlas:flow:")
+               ? String(graphSymbol.dropFirst("atlas:flow:".count))
+               : (graphSymbol.hasPrefix(Self.readingPrefix) ? "reading" : nil),
+           let flowGraph = neighborhood(for: graphSymbol)
+        {
             overlay.updateFlow(
                 nodes: flowGraph.nodes,
-                mode: String(graphSymbol.dropFirst("atlas:flow:".count)),
+                mode: mode,
                 center: flowCenter,
                 scale: flowScale,
                 viewport: viewport,

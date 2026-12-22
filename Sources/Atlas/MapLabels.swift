@@ -101,6 +101,7 @@ final class MapLabelsOverlay {
         case sticky(Int, Int?)
         case flowGroup(Int, String, Int)
         case flowNode(Int, String, String?)
+        case readingNode(Int, String, String?, String)
     }
 
     private enum Tier {
@@ -846,6 +847,17 @@ final class MapLabelsOverlay {
         viewport: CGSize,
         opacity: CGFloat = 1.0
     ) {
+        if mode == "reading" {
+            updateReadingFlow(
+                nodes: nodes,
+                center: center,
+                scale: scale,
+                viewport: viewport,
+                opacity: opacity
+            )
+            return
+        }
+
         let safeScale = max(scale, 1e-4)
         // note: fade out before Viewer.readingScale (~0.73) so pills never sit on top of readable sheet headers
         let baseAlpha = (1.0 - Self.smoothstep(safeScale, edge0: 0.45, edge1: 0.65)) * opacity
@@ -997,6 +1009,187 @@ final class MapLabelsOverlay {
                         sizePts: sizePts
                     )
                 }
+                break
+            }
+        }
+
+        for oldKey in activeFlowKeys where !nextActive.contains(oldKey) {
+            labelCache[oldKey]?.node.removeFromParentNode()
+        }
+        activeFlowKeys = nextActive
+        evictCacheIfNeeded()
+    }
+
+    private func updateReadingFlow(
+        nodes: [SymbolGraphNode],
+        center: CGPoint,
+        scale: CGFloat,
+        viewport: CGSize,
+        opacity: CGFloat
+    ) {
+        let safeScale = max(scale, 1e-4)
+        // note: stay opaque until sheet headers become readable (~0.65), then hide to avoid mid-zoom text-on-text
+        guard let flowRootNode, !nodes.isEmpty, viewport.width > 0, viewport.height > 0,
+              safeScale < 0.65, opacity > 0.02
+        else {
+            hideFlow()
+            return
+        }
+
+        flowRootNode.isHidden = false
+        let invScale = Double(1.0 / safeScale)
+        let screenBounds = CGRect(origin: .zero, size: viewport)
+        var placedRects: [CGRect] = []
+        var nextActive = Set<LabelKey>()
+
+        func screenRect(center world: CGPoint, size: CGSize) -> CGRect {
+            CGRect(
+                x: viewport.width * 0.5 + (world.x - center.x) * safeScale - size.width * 0.5,
+                y: viewport.height * 0.5 + (world.y - center.y) * safeScale - size.height * 0.5,
+                width: size.width,
+                height: size.height
+            )
+        }
+
+        func canPlace(_ sr: CGRect) -> Bool {
+            sr.intersects(screenBounds) && !placedRects.contains { $0.intersects(sr.insetBy(dx: -4, dy: -2)) }
+        }
+
+        func coversAnySheet(center world: CGPoint, screenSize: CGSize) -> Bool {
+            let wr = CGRect(
+                x: world.x - (screenSize.width * 0.5 + 1.5) / safeScale,
+                y: world.y - (screenSize.height * 0.5 + 1.5) / safeScale,
+                width: (screenSize.width + 3.0) / safeScale,
+                height: (screenSize.height + 3.0) / safeScale
+            )
+            return nodes.contains { $0.frame.intersects(wr) }
+        }
+
+        enum ReadingColumn { case left, center, right }
+
+        let orderedIndices = nodes.indices.sorted { a, b in
+            let fa = Self.isReadingFocus(nodes[a])
+            let fb = Self.isReadingFocus(nodes[b])
+            if fa != fb { return fa }
+            return a < b
+        }
+
+        let bottomGapPts: CGFloat = 3.0
+        let topGapPts: CGFloat = 2.0
+        let minPillZoom: CGFloat = 0.68
+        let basePillH = Self.estimateFileHeaderSize(text: "M").height
+
+        for idx in orderedIndices {
+            let node = nodes[idx]
+            let isFocus = Self.isReadingFocus(node)
+            let sheetScreenW = node.frame.width * safeScale
+            guard isFocus || (sheetScreenW >= 24 && node.frame.height * safeScale >= 8) else { continue }
+
+            // Fit strictly in the gap between this sheet and any sheet directly above it; never draw over a sheet.
+            var nearestAboveWorld = CGFloat.greatestFiniteMagnitude
+            for other in nodes where other.frame.minY >= node.frame.maxY - 1.0 {
+                if other.frame.maxX > node.frame.minX && other.frame.minX < node.frame.maxX {
+                    nearestAboveWorld = min(nearestAboveWorld, other.frame.minY - node.frame.maxY)
+                }
+            }
+            let availGapScreen = nearestAboveWorld.isFinite ? nearestAboveWorld * safeScale : CGFloat.greatestFiniteMagnitude
+            let maxPillScreenH = availGapScreen - bottomGapPts - topGapPts
+            let pillZoom = min(1.0, maxPillScreenH / basePillH)
+            guard pillZoom >= minPillZoom else { continue }
+
+            let roleKey = node.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let column: ReadingColumn
+            if isFocus {
+                column = .center
+            } else if roleKey == "use" || roleKey == "returns" || node.role == .outgoing {
+                column = .right
+            } else {
+                column = .left
+            }
+
+            let rawTitle = (node.excerpt ?? node.name).trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = rawTitle.isEmpty ? node.fileTag : rawTitle
+            let methodName = title.split(separator: ".").last.map(String.init) ?? title
+            let fullTitle = Self.truncateTail(title, maxChars: 48)
+            let shortMethod = Self.truncateTail(methodName, maxChars: 40)
+
+            let rawBadge = node.badgeText?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let badge = (rawBadge?.isEmpty == false) ? rawBadge : nil
+            let accent = Self.readingRoleAccent(roleKey.isEmpty ? (badge ?? "") : roleKey, fallback: node.kindColor)
+
+            // Center column stays inside its sheet so neither arrow gutter is touched; outer columns
+            // may overhang modestly away from arrows when a narrow sheet has a role badge.
+            let maxAllowedW: CGFloat = column == .center
+                ? sheetScreenW
+                : max(sheetScreenW, min(sheetScreenW + 60, 210))
+
+            func maxCharsFitting(_ widthPts: CGFloat, withBadge: String?) -> Int {
+                let badgeExtra = withBadge.map { Self.measureLayerBadgeWidth($0) + Self.fileBadgeGap } ?? 0
+                let overhead = (badgeExtra + Self.filePadLeft + Self.filePadRight) * pillZoom
+                let charW = Self.fileCharWidth * pillZoom
+                guard charW > 0 else { return 0 }
+                return Int(floor((widthPts - overhead) / charW))
+            }
+
+            var attempts: [(text: String, badge: String?, maxW: CGFloat)] = []
+            if shortMethod != fullTitle {
+                attempts.append((fullTitle, badge, sheetScreenW))
+                attempts.append((shortMethod, badge, maxAllowedW))
+            } else {
+                attempts.append((fullTitle, badge, maxAllowedW))
+            }
+            let badgeFitChars = maxCharsFitting(maxAllowedW, withBadge: badge)
+            if badgeFitChars >= 6 {
+                let fitted = Self.truncateTail(shortMethod, maxChars: badgeFitChars)
+                if fitted != shortMethod && fitted != fullTitle {
+                    attempts.append((fitted, badge, maxAllowedW))
+                }
+            }
+            if badge != nil {
+                let plainFitChars = maxCharsFitting(maxAllowedW, withBadge: nil)
+                if plainFitChars >= 4 {
+                    attempts.append((Self.truncateTail(shortMethod, maxChars: plainFitChars), nil, maxAllowedW))
+                }
+            }
+
+            for attempt in attempts {
+                let sizePts = Self.estimateFileHeaderSize(text: attempt.text, badgeText: attempt.badge)
+                let screenSize = CGSize(width: sizePts.width * pillZoom, height: sizePts.height * pillZoom)
+                guard screenSize.width <= attempt.maxW + 0.5 else { continue }
+
+                // Align away from arrow gutters: right col flush-left, left col flush-right if overhanging.
+                let x: CGFloat
+                switch column {
+                case .right, .center:
+                    x = node.frame.minX + (screenSize.width * 0.5) / safeScale
+                case .left:
+                    x = screenSize.width <= sheetScreenW + 0.5
+                        ? node.frame.minX + (screenSize.width * 0.5) / safeScale
+                        : node.frame.maxX - (screenSize.width * 0.5) / safeScale
+                }
+                let aboveCenter = CGPoint(x: x, y: node.frame.maxY + (screenSize.height * 0.5 + bottomGapPts) / safeScale)
+                let aboveSR = screenRect(center: aboveCenter, size: screenSize)
+                guard !coversAnySheet(center: aboveCenter, screenSize: screenSize), canPlace(aboveSR) else { continue }
+
+                let key = LabelKey.readingNode(idx, attempt.text, attempt.badge, roleKey)
+                placedRects.append(aboveSR)
+                nextActive.insert(key)
+                let scnNode = cachedLabel(for: key) {
+                    Self.makeFileHeaderLabel(
+                        text: attempt.text,
+                        badgeText: attempt.badge,
+                        textColor: Self.fileBaseColor,
+                        accentColor: accent,
+                        sizePts: sizePts,
+                        opaque: true
+                    )
+                }.node
+                let nodeScale = Double(pillZoom) * invScale
+                scnNode.position = SCNVector3(Double(aboveCenter.x), Double(aboveCenter.y), isFocus ? 0.09 : 0.08)
+                scnNode.scale = SCNVector3(nodeScale, nodeScale, 1.0)
+                scnNode.opacity = opacity
+                scnNode.renderingOrder = isFocus ? 62 : 60
+                if scnNode.parent == nil { flowRootNode.addChildNode(scnNode) }
                 break
             }
         }
@@ -1187,6 +1380,21 @@ final class MapLabelsOverlay {
         }
     }
 
+    private static func isReadingFocus(_ node: SymbolGraphNode) -> Bool {
+        node.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "focus" || node.role == .focus
+    }
+
+    private static func readingRoleAccent(_ role: String, fallback: NSColor) -> NSColor {
+        switch role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "focus": return NSColor(srgbRed: 0.86, green: 0.72, blue: 0.40, alpha: 1.0)
+        case "caller": return NSColor(srgbRed: 0.48, green: 0.67, blue: 0.82, alpha: 1.0)
+        case "state": return NSColor(srgbRed: 0.66, green: 0.58, blue: 0.80, alpha: 1.0)
+        case "use": return NSColor(srgbRed: 0.48, green: 0.70, blue: 0.58, alpha: 1.0)
+        case "returns": return NSColor(srgbRed: 0.44, green: 0.72, blue: 0.74, alpha: 1.0)
+        default: return blend(fallback, with: NSColor(srgbRed: 0.56, green: 0.64, blue: 0.74, alpha: 1.0), fraction: 0.45)
+        }
+    }
+
     private static func makeDirectoryLabel(
         text: String,
         countSuffix: String,
@@ -1291,12 +1499,14 @@ final class MapLabelsOverlay {
         badgeText: String?,
         textColor: NSColor,
         accentColor: NSColor,
-        sizePts: CGSize
+        sizePts: CGSize,
+        opaque: Bool = false
     ) -> CachedLabel {
         let image = renderBitmap(sizePts: sizePts) { ctx in
             let rect = CGRect(origin: .zero, size: sizePts).insetBy(dx: 0.75, dy: 0.75)
             let path = CGPath(roundedRect: rect, cornerWidth: 3.5, cornerHeight: 3.5, transform: nil)
-            let bgFill = badgeText == nil ? fileHeaderFill : blend(fileHeaderFill, with: accentColor, fraction: 0.14)
+            let baseBgFill = badgeText == nil ? fileHeaderFill : blend(fileHeaderFill, with: accentColor, fraction: 0.14)
+            let bgFill = opaque ? baseBgFill.withAlphaComponent(1.0) : baseBgFill
 
             ctx.saveGState()
             ctx.setFillColor(bgFill.cgColor)

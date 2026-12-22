@@ -108,6 +108,7 @@ struct SymbolGraphEdge {
     let toIndex: Int
     let weight: Int
     let bounds: CGRect
+    var sourceLine: Int? = nil
 }
 
 struct SymbolNeighborhood {
@@ -171,6 +172,10 @@ struct SymbolGraphIndex {
         var window = AtlasSourceBlock(
             file: block.file, firstLine: range.lowerBound, lines: slice, highlightLine: block.highlightLine)
         window.extraHighlightLines = block.extraHighlightLines.filter { range.contains($0) }
+        if block.diffMarks.count == block.lines.count {
+            window.diffMarks = Array(
+                block.diffMarks[(range.lowerBound - block.firstLine)...(range.upperBound - block.firstLine)])
+        }
         return (window, .collapsed(hidden: block.lines.count - slice.count))
     }
     private static let topLevelContextRadius = 2
@@ -484,6 +489,147 @@ struct SymbolGraphIndex {
         return SymbolNeighborhood(
             focusID: "atlas:flow:\(mode)",
             focusName: "Flow (\(mode))",
+            nodes: nodes,
+            edges: edges,
+            bounds: paddedBounds,
+            posBySymbol: posBySymbol
+        )
+    }
+
+    static let collapsedReadingLines = 22
+
+    func reading(_ step: AtlasReviewStep, expanded: Set<String> = []) -> SymbolNeighborhood? {
+        guard let items = step.reading, !items.isEmpty else { return nil }
+
+        var blocks: [AtlasSourceBlock?] = []
+        blocks.reserveCapacity(items.count)
+        var folds: [SymbolGraphNode.Fold] = []
+        folds.reserveCapacity(items.count)
+
+        for (i, item) in items.enumerated() {
+            let id = "reading:\(step.id):\(i)"
+            if item.lines.isEmpty {
+                blocks.append(nil)
+                folds.append(.none)
+                continue
+            }
+            let lastLine = item.firstLine + item.lines.count - 1
+            let highlight = max(item.firstLine, min(item.highlightLine, lastLine))
+            var full = AtlasSourceBlock(
+                file: item.file,
+                firstLine: item.firstLine,
+                lines: item.lines,
+                highlightLine: highlight
+            )
+            let marks = Array(item.diff.utf8)
+            if marks.count == item.lines.count {
+                full.diffMarks = marks
+            }
+            if item.role == "focus" {
+                blocks.append(full)
+                folds.append(.none)
+            } else {
+                let (foldedBlock, fold) = Self.folded(
+                    full, maxLines: Self.collapsedReadingLines, expanded: expanded.contains(id))
+                blocks.append(foldedBlock)
+                folds.append(fold)
+            }
+        }
+
+        let sizes = blocks.enumerated().map { i, block in
+            Self.nodeSize(for: block, isFocus: items[i].role == "focus")
+        }
+        let frames = ReadingLayout.frames(sizes: sizes, roles: items.map(\.role))
+        guard frames.count == items.count else { return nil }
+
+        var nodes: [SymbolGraphNode] = []
+        nodes.reserveCapacity(items.count)
+        var posBySymbol: [String: CGPoint] = [:]
+        var bounds = CGRect.null
+
+        for (i, item) in items.enumerated() {
+            let id = "reading:\(step.id):\(i)"
+            let frame = frames[i]
+            let isFocus = item.role == "focus"
+            let baseTag = Self.shortFileTag(item.file)
+            // note: AtlasReadingBlock line numbers are already absolute, so bypass RealLines mapping
+            let fileTag = (!item.file.isEmpty && item.highlightLine >= 1)
+                ? "\(baseTag):\(item.highlightLine)"
+                : baseTag
+            let subtitle = item.title
+            let role: SymbolGraphNode.Role = switch item.role {
+            case "focus": .focus
+            case "use": .outgoing
+            default: .incoming
+            }
+            let fileColor = item.file.isEmpty
+                ? SymbolGraphPalette.mutedText
+                : SymbolGraphPalette.fileTagColor(item.file)
+            let kindColor = isFocus
+                ? SymbolGraphPalette.focusHighlight
+                : SymbolGraphPalette.fileTagColor(item.role)
+
+            var node = SymbolGraphNode(
+                id: id,
+                name: item.title,
+                kind: item.role,
+                filePath: item.file,
+                fileTag: fileTag,
+                fileColor: fileColor,
+                kindColor: kindColor,
+                role: role,
+                frame: frame,
+                line: item.realLine ?? item.highlightLine,
+                excerpt: item.stateLabel,
+                badgeText: item.role,
+                subtitle: subtitle.isEmpty ? nil : subtitle,
+                sourceBlock: blocks[i]
+            )
+            node.fold = folds[i]
+            nodes.append(node)
+            posBySymbol[id] = CGPoint(x: frame.midX, y: frame.midY)
+            bounds = bounds.union(frame)
+        }
+
+        func hasVisibleLine(_ line: Int, in nodeIndex: Int) -> Bool {
+            guard let block = blocks[nodeIndex],
+                  (block.firstLine...block.lastLine).contains(line) else {
+                return false
+            }
+            let layout = ContextualSourceSheetLayout(
+                frameSize: nodes[nodeIndex].frame.size,
+                firstLine: block.firstLine,
+                lineCount: block.lines.count,
+                highlightLine: line
+            )
+            return layout.highlightRect != nil
+        }
+
+        var edges: [SymbolGraphEdge] = []
+        if let focusIdx = items.firstIndex(where: { $0.role == "focus" }) {
+            for (i, item) in items.enumerated() where i != focusIdx {
+                switch item.role {
+                case "caller":
+                    if hasVisibleLine(item.highlightLine, in: i) {
+                        edges.append(Self.makeEdge(
+                            from: i, to: focusIdx, weight: 1, nodes: nodes, sourceLine: item.highlightLine))
+                    }
+                case "use", "returns":
+                    let parent = item.role == "returns" ? i - 1 : focusIdx
+                    if parent >= 0, hasVisibleLine(item.anchorLine, in: parent) {
+                        edges.append(Self.makeEdge(
+                            from: parent, to: i, weight: 1, nodes: nodes, sourceLine: item.anchorLine))
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        let paddedBounds = bounds.isNull ? .zero : bounds.insetBy(dx: -64, dy: -64)
+        return SymbolNeighborhood(
+            focusID: "atlas:reading:" + step.id,
+            focusName: step.title,
             nodes: nodes,
             edges: edges,
             bounds: paddedBounds,
@@ -1383,7 +1529,13 @@ struct SymbolGraphIndex {
         return lhs < rhs
     }
 
-    private static func makeEdge(from u: Int, to v: Int, weight: Int, nodes: [SymbolGraphNode]) -> SymbolGraphEdge {
+    private static func makeEdge(
+        from u: Int,
+        to v: Int,
+        weight: Int,
+        nodes: [SymbolGraphNode],
+        sourceLine: Int? = nil
+    ) -> SymbolGraphEdge {
         let a = nodes[u].frame
         let b = nodes[v].frame
         let p0 = CGPoint(x: a.maxX, y: a.midY)
@@ -1395,7 +1547,7 @@ struct SymbolGraphIndex {
             width: abs(p3.x - p0.x) + pad * 2,
             height: abs(p3.y - p0.y) + pad * 2
         )
-        return SymbolGraphEdge(fromIndex: u, toIndex: v, weight: weight, bounds: eBounds)
+        return SymbolGraphEdge(fromIndex: u, toIndex: v, weight: weight, bounds: eBounds, sourceLine: sourceLine)
     }
 
     private static func shortFileTag(_ path: String) -> String {
@@ -1677,15 +1829,16 @@ enum SymbolGraphRenderer {
             let a = fromNode.frame
             let b = toNode.frame
             let isFlow = fromNode.id.hasPrefix("flow:") && toNode.id.hasPrefix("flow:")
+            let isReading = fromNode.id.hasPrefix("reading:") && toNode.id.hasPrefix("reading:")
 
             let halfW = width * (edge.weight > 1 ? 0.75 : 0.5)
             let c0: SIMD4<Float>
             let c1: SIMD4<Float>
             var pts: [CGPoint] = []
 
-            if isFlow {
-                (c0, c1) = flowEdgeColors(via: toNode.badgeText)
-                let yA = flowHighlightY(for: fromNode)
+            if isFlow || isReading {
+                (c0, c1) = flowEdgeColors(via: isFlow ? toNode.badgeText : nil)
+                let yA = flowHighlightY(for: fromNode, line: edge.sourceLine)
                 // note: a call leaves the caller's call-site line and enters the callee at its header
                 let yB = flowHeaderY(for: toNode)
 
@@ -1801,13 +1954,13 @@ enum SymbolGraphRenderer {
         return makeColoredTrianglesGeometry(vertices: vertices, colors: colors, indices: triIndices)
     }
 
-    private static func flowHighlightY(for node: SymbolGraphNode) -> CGFloat {
+    private static func flowHighlightY(for node: SymbolGraphNode, line: Int? = nil) -> CGFloat {
         if let block = node.sourceBlock {
             let layout = ContextualSourceSheetLayout(
                 frameSize: node.frame.size,
                 firstLine: block.firstLine,
                 lineCount: block.lines.count,
-                highlightLine: block.highlightLine
+                highlightLine: line ?? block.highlightLine
             )
             if let rect = layout.highlightRect {
                 return node.frame.minY + rect.midY

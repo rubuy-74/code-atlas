@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { attachReading } from "./reading.mjs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -1221,6 +1222,7 @@ function applyDiff(absRoot, index, base, keepUnchanged) {
   }
   const changedFiles = index.files.filter((f) => lineMaps.has(f.path)).sort(byPath);
   const plan = planReview(index, changedFiles);
+  attachReading(index, plan.steps);
   if (keepUnchanged) {
     index.review = plan.steps.map(({ key, sites, ...step }) => step);
     return;

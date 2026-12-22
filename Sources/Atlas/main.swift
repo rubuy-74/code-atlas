@@ -36,7 +36,10 @@ window.contentView = viewer
 window.isReleasedWhenClosed = false
 window.center()
 window.makeKeyAndOrderFront(nil)
-if Viewer.isFlowEnabled && !isDiff {
+if isDiff, let title = ProcessInfo.processInfo.environment["ATLAS_READ"], !title.isEmpty {
+    viewer.layoutSubtreeIfNeeded()
+    viewer.openReading(titled: title)
+} else if Viewer.isFlowEnabled && !isDiff {
     viewer.layoutSubtreeIfNeeded()
     viewer.toggleFlow()
 }

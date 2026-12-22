@@ -22,6 +22,17 @@ struct AtlasReviewStep: Codable, Equatable {
     let callers: Int
     /// Ids of the other steps this block calls or uses, in review order. Empty when it stands alone.
     var calls: [String]? = nil
+    var reading: [AtlasReadingBlock]? = nil
+    var omittedEvidence: Int? = nil
+}
+
+struct AtlasReadingBlock: Codable, Equatable {
+    let role, title, file, diff: String
+    let lines: [String]
+    /// Absolute 1-based line numbers in `file`.
+    let firstLine, highlightLine, anchorLine: Int
+    var realLine: Int? = nil
+    var stateLabel: String? = nil
 }
 struct AtlasFile: Codable {
     let path: String

@@ -30,6 +30,7 @@ final class Viewer: NSView {
     private static let minGestureUpdateInterval: CFTimeInterval = 1.0 / 120.0
     private static let busyIndicatorDelay: CFTimeInterval = 0.1
     private static let flowPrefix = "atlas:flow:"
+    private static let readingPrefix = AtlasScene.readingPrefix
     fileprivate static let clickThreshold: CGFloat = 4.0
 
     static var isFlowEnabled: Bool {
@@ -60,6 +61,7 @@ final class Viewer: NSView {
     }
     private var focusAnim: FocusAnim?
     private var lastPointer: CGPoint?
+    private var lastClickedReadingNode: (symbol: String, nodeID: String, point: CGPoint)?
     private var reviewIndex: Int?
     private var visitedSteps: Set<String> = []
     private var focusTimer: Timer?
@@ -405,6 +407,10 @@ final class Viewer: NSView {
            filteredIndex.files.isEmpty || atlasScene.symbolNeighborhood(for: sym) == nil {
             graphSymbol = nil
         }
+        if let sym = graphSymbol, sym.hasPrefix(Self.readingPrefix) {
+            let stepID = String(sym.dropFirst(Self.readingPrefix.count))
+            reviewIndex = reviewSteps.firstIndex(where: { $0.id == stepID })
+        }
 
         canvasView.scene = atlasScene.scene
         canvasView.pointOfView = atlasScene.scene.rootNode.childNode(withName: "camera", recursively: false)
@@ -494,14 +500,32 @@ final class Viewer: NSView {
             if step.callers > 0 {
                 reviewText! += "  ·  \(step.callers) \(step.callers == 1 ? "use" : "uses") outside the change"
             }
+            if isReadingOpen, let count = step.omittedEvidence {
+                reviewText! += "  ·  \(count) more context blocks not shown"
+            }
+            if !isReadingOpen && hasReading(step) {
+                reviewText! += "  ·  R to read"
+            }
         } else if !steps.isEmpty {
-            reviewText = "\(steps.count) changes  ·  N to start, M for the map"
+            reviewText = hasAnyReading
+                ? "\(steps.count) changes  ·  N to start, M for the map, R to read"
+                : "\(steps.count) changes  ·  N to start, M for the map"
+        }
+        let canPrev: Bool
+        let canNext: Bool
+        if isReadingOpen {
+            let indices = readingStepIndices
+            canPrev = indices.contains(where: { $0 < (reviewIndex ?? 0) })
+            canNext = indices.contains(where: { $0 > (reviewIndex ?? -1) })
+        } else {
+            canPrev = (reviewIndex ?? 0) > 0
+            canNext = !steps.isEmpty && (reviewIndex ?? -1) < steps.count - 1
         }
         controlsPanel.updateReview(
             text: reviewText,
             reason: reviewIndex.map { ReviewReason.text(for: $0, in: steps) },
-            canPrevious: (reviewIndex ?? 0) > 0,
-            canNext: !steps.isEmpty && (reviewIndex ?? -1) < steps.count - 1)
+            canPrevious: canPrev,
+            canNext: canNext)
     }
 
     // MARK: - Guided Review
@@ -513,6 +537,10 @@ final class Viewer: NSView {
 
     /// Moves to the next (+1) or previous (-1) changed block in reading order and frames it.
     func stepReview(by delta: Int) {
+        if isReadingOpen {
+            stepReading(by: delta)
+            return
+        }
         if let current = reviewIndex {
             goToReviewStep(current + delta)
         } else if delta > 0 {
@@ -571,6 +599,111 @@ final class Viewer: NSView {
 
     var isReviewMapOpen: Bool { graphSymbol == SymbolGraphIndex.reviewMapID }
     var isFlowOpen: Bool { graphSymbol?.hasPrefix(Self.flowPrefix) == true }
+    var isReadingOpen: Bool { graphSymbol?.hasPrefix(Self.readingPrefix) == true }
+
+    private func hasReading(_ step: AtlasReviewStep) -> Bool {
+        step.reading?.isEmpty == false
+    }
+
+    private var readingStepIndices: [Int] {
+        reviewSteps.indices.filter { hasReading(reviewSteps[$0]) }
+    }
+
+    private var hasAnyReading: Bool {
+        reviewSteps.contains(where: hasReading)
+    }
+
+    /// Shows or leaves the reading graph for the current review step, or the first step with reading when none is active.
+    func toggleReading() {
+        if isReadingOpen {
+            exitSymbolGraph()
+            return
+        }
+        if let current = reviewIndex, reviewSteps.indices.contains(current) {
+            if hasReading(reviewSteps[current]) {
+                openReading(stepIndex: current)
+            }
+            return
+        }
+        if let first = readingStepIndices.first {
+            openReading(stepIndex: first)
+        }
+    }
+
+    private func readingStepIndex(matching node: SymbolGraphNode) -> Int? {
+        guard !node.filePath.isEmpty, !node.name.isEmpty else { return nil }
+        return reviewSteps.firstIndex {
+            $0.file == node.filePath && $0.title == node.name && hasReading($0)
+        }
+    }
+
+    @discardableResult
+    private func drillReadingNode(_ node: SymbolGraphNode) -> Bool {
+        guard isReadingOpen,
+              let target = readingStepIndex(matching: node)
+        else { return false }
+        let targetGraphID = Self.readingPrefix + reviewSteps[target].id
+        guard graphSymbol != targetGraphID else { return false }
+        openReading(stepIndex: target)
+        return graphSymbol == targetGraphID
+    }
+
+    @discardableResult
+    private func drillReadingUnderPointer() -> Bool {
+        guard isReadingOpen, let sym = graphSymbol, let point = lastPointer else { return false }
+        flushPendingSceneUpdate()
+        cancelTransition()
+        let world = screenToWorld(point)
+        guard world.x.isFinite, world.y.isFinite,
+              let node = atlasScene.symbolNeighborhood(for: sym)?.nodes
+                  .first(where: { $0.frame.contains(world) })
+        else { return false }
+        return drillReadingNode(node)
+    }
+
+    @discardableResult
+    func openReading(titled title: String) -> Bool {
+        guard !title.isEmpty,
+              let idx = reviewSteps.firstIndex(where: { $0.title == title && hasReading($0) })
+        else { return false }
+        openReading(stepIndex: idx)
+        return isReadingOpen
+    }
+
+    func openReading(stepIndex target: Int) {
+        let steps = reviewSteps
+        guard steps.indices.contains(target), hasReading(steps[target]) else { return }
+        let step = steps[target]
+        let graphID = Self.readingPrefix + step.id
+        guard graphSymbol != graphID, atlasScene.symbolNeighborhood(for: graphID) != nil else { return }
+        reviewIndex = target
+        visitedSteps.insert(step.id)
+        syncReviewMap()
+        if let rect = atlasScene.blockRect(file: step.file, startLine: step.startLine, endLine: step.endLine) {
+            atlasScene.setReviewHighlight(rect)
+        }
+        openSymbolGraph(for: graphID)
+    }
+
+    private func stepReading(by delta: Int) {
+        let indices = readingStepIndices
+        guard !indices.isEmpty else { return }
+        let target: Int?
+        if let current = reviewIndex {
+            if delta > 0 {
+                target = indices.first(where: { $0 > current })
+            } else if delta < 0 {
+                target = indices.last(where: { $0 < current })
+            } else {
+                target = nil
+            }
+        } else {
+            target = delta > 0 ? indices.first : nil
+        }
+        if let target {
+            openReading(stepIndex: target)
+        }
+    }
 
     /// Shows or leaves the map of the whole change.
     func toggleReviewMap() {
@@ -879,8 +1012,11 @@ final class Viewer: NSView {
         case .graphNode(let id) where isReviewMapOpen:
             if let target = reviewSteps.firstIndex(where: { $0.id == id }) { goToReviewStep(target) }
 
-        case .graphNode(let id) where isFlowOpen:
+        case .graphNode(let id) where isFlowOpen || isReadingOpen:
             if let activeSym = graphSymbol {
+                if isReadingOpen {
+                    lastClickedReadingNode = (activeSym, id, viewPoint)
+                }
                 focusFlowNode(id, in: activeSym)
             }
 
@@ -931,6 +1067,17 @@ final class Viewer: NSView {
             stopAnimation()
             ignoreMomentum = true
             graphSymbol = state.graphSymbol
+            if let nextSym = state.graphSymbol, nextSym.hasPrefix(Self.readingPrefix) {
+                let stepID = String(nextSym.dropFirst(Self.readingPrefix.count))
+                if let idx = reviewSteps.firstIndex(where: { $0.id == stepID }) {
+                    reviewIndex = idx
+                    syncReviewMap()
+                    let step = reviewSteps[idx]
+                    if let rect = atlasScene.blockRect(file: step.file, startLine: step.startLine, endLine: step.endLine) {
+                        atlasScene.setReviewHighlight(rect)
+                    }
+                }
+            }
             center = state.center
             scale = clampScale(state.scale)
 
@@ -1057,6 +1204,9 @@ final class Viewer: NSView {
             case "m" where !reviewSteps.isEmpty:
                 toggleReviewMap()
                 return true
+            case "r" where isReadingOpen || hasAnyReading:
+                toggleReading()
+                return true
             case "f" where Self.isFlowEnabled && filteredIndex.review == nil:
                 toggleFlow()
                 return true
@@ -1071,6 +1221,9 @@ final class Viewer: NSView {
                 return true
             case "e" where graphSymbol != nil:
                 if flags == .shift { toggleAllFolds() } else { toggleFoldUnderPointer() }
+                return true
+            case "g" where isReadingOpen && flags.isEmpty:
+                drillReadingUnderPointer()
                 return true
             case "0":
                 resetView()
@@ -1232,6 +1385,7 @@ final class Viewer: NSView {
     func handleClick(at viewPoint: CGPoint) {
         window?.makeFirstResponder(self)
         guard emptyStateView.isHidden else { return }
+        lastClickedReadingNode = nil
         if let sym = graphSymbol, focusAnim == nil,
             let id = atlasScene.foldToggleTarget(at: screenToWorld(viewPoint), graphSymbol: sym)
         {
@@ -1239,6 +1393,49 @@ final class Viewer: NSView {
             return
         }
         jumpToTarget(at: viewPoint)
+    }
+
+    func handleDoubleClick(at viewPoint: CGPoint) {
+        window?.makeFirstResponder(self)
+        guard emptyStateView.isHidden else { return }
+        let clicked = lastClickedReadingNode
+        lastClickedReadingNode = nil
+        if let sym = graphSymbol, focusAnim == nil,
+           let id = atlasScene.foldToggleTarget(at: screenToWorld(viewPoint), graphSymbol: sym)
+        {
+            toggleFold([id], anchor: id)
+            return
+        }
+        guard isReadingOpen, let sym = graphSymbol else {
+            handleClick(at: viewPoint)
+            return
+        }
+        flushPendingSceneUpdate()
+        cancelTransition()
+        let nodes = atlasScene.symbolNeighborhood(for: sym)?.nodes ?? []
+        let fromClick1 = animation != nil
+            && clicked?.symbol == sym
+            && hypot(viewPoint.x - clicked!.point.x, viewPoint.y - clicked!.point.y) < Self.clickThreshold * 2
+        let node: SymbolGraphNode?
+        if fromClick1, let clickedID = clicked?.nodeID {
+            node = nodes.first(where: { $0.id == clickedID })
+        } else {
+            let world = screenToWorld(viewPoint)
+            node = (world.x.isFinite && world.y.isFinite)
+                ? nodes.first(where: { $0.frame.contains(world) })
+                : nil
+        }
+        guard let node, let target = readingStepIndex(matching: node) else { return }
+        let targetGraphID = Self.readingPrefix + reviewSteps[target].id
+        guard graphSymbol != targetGraphID else { return }
+        if fromClick1, let prev = backStack.last, prev.graphSymbol == sym {
+            // note: undo click 1's in-flight focus zoom so Ctrl-O returns to the pre-double-click view
+            backStack.removeLast()
+            stopAnimation()
+            center = prev.center
+            scale = prev.scale
+        }
+        openReading(stepIndex: target)
     }
 }
 
@@ -1318,6 +1515,10 @@ private final class AtlasSCNView: SCNView {
         }
         guard !didDrag else { return }
         let loc = convert(event.locationInWindow, from: nil)
-        owner?.handleClick(at: loc)
+        if event.clickCount == 2 {
+            owner?.handleDoubleClick(at: loc)
+        } else {
+            owner?.handleClick(at: loc)
+        }
     }
 }

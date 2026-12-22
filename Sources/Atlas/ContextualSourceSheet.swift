@@ -98,10 +98,11 @@ enum ContextualSourceSheetRenderer {
         return (stripAlpha: 1.0 - smoothT, glyphAlpha: smoothT)
     }
 
-    static func headerLabel(file: String, highlightLine: Int) -> String {
+    static func headerLabel(file: String, highlightLine: Int, remapRealLines: Bool = true) -> String {
         let short = shortFileTag(file)
         if highlightLine >= 1 && !file.isEmpty {
-            return "\(short):\(RealLines.of(file, highlightLine))"
+            let line = remapRealLines ? RealLines.of(file, highlightLine) : highlightLine
+            return "\(short):\(line)"
         }
         return short
     }
@@ -122,6 +123,8 @@ enum ContextualSourceSheetRenderer {
         badgeText: String?,
         subtitle: String?,
         flowTitle: String? = nil,
+        remapRealLines: Bool = true,
+        headerLine: Int? = nil,
         stripMaterial: SCNMaterial,
         glyphMaterial: SCNMaterial
     ) -> (node: SCNNode, bufferBytes: Int) {
@@ -178,11 +181,12 @@ enum ContextualSourceSheetRenderer {
         }
 
         // 4. Understated file:line header aligned with code glyphs
-        let rightTag = (role == .focus) ? (subtitle ?? badgeText) : badgeText
+        let rightTag = (role == .focus && flowTitle == nil) ? (subtitle ?? badgeText) : badgeText
         if let header = buildHeaderNode(
             layout: layout,
             role: role,
-            label: (flowTitle.map { $0 + "  ·  " } ?? "") + headerLabel(file: source.file, highlightLine: source.highlightLine),
+            label: (flowTitle.map { $0 + "  ·  " } ?? "")
+                + headerLabel(file: source.file, highlightLine: headerLine ?? source.highlightLine, remapRealLines: remapRealLines),
             rightTag: rightTag
         ) {
             header.node.name = headerNodeName

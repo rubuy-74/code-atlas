@@ -681,7 +681,7 @@ test("--diff folds unchanged code away and keeps the changed function whole", ()
     [["target", 2, 6], ["caller", 8, 10]]
   );
   assert.deepEqual(refs.filter((r) => r.to === "a.ts#target").map((r) => r.line), [9]);
-  assert.deepEqual(review, [
+  assert.deepEqual(review.map(({ reading, ...step }) => step), [
     { id: "a.ts#target", file: "a.ts", startLine: 2, endLine: 6, title: "target", symbol: "a.ts#target", added: 2, removed: 1, callers: 1, calls: [] },
   ]);
 });
