@@ -1,8 +1,37 @@
 # Code Atlas
 
-A read-only spatial viewer for TypeScript and JavaScript on macOS. Oxc parses source locally; the native AppKit viewer draws an orthographic plane with SceneKit's Metal backend. Nothing from the indexed repository is executed.
+A read-only spatial viewer for TypeScript and JavaScript on Linux and macOS. Oxc parses source locally. The Linux viewer uses Rust and wgpu, and the macOS viewer uses Swift and Metal. Nothing from the indexed repository is executed.
 
-## Try it
+## Linux
+
+Use Node.js 20.19.x or 22.12+, a Wayland or X11 desktop, and a Vulkan or OpenGL driver. Diff review also requires Git. The viewer prints the selected GPU and backend at startup. To try OpenGL explicitly, run `WGPU_BACKEND=gl ./atlas /path/to/repo`.
+
+### Run a packaged build
+
+Extract the archive for your architecture and keep its directory together. The archive includes the compiled viewer, indexer and native parser. It uses the system Node.js runtime and graphics libraries. For example, on x86-64, from the directory containing the archive and checksum, run
+
+```sh
+sha256sum -c code-atlas-linux-x86_64.tar.gz.sha256
+tar -xzf code-atlas-linux-x86_64.tar.gz
+cd code-atlas-linux-x86_64
+./atlas /path/to/repo
+```
+
+### Run from source
+
+Install Rust 1.87+ with Cargo, npm and the build tools for your distribution. Run `./atlas /path/to/repo` from the checkout. The first launch installs the parser dependencies and builds the viewer.
+
+To build an archive and SHA-256 checksum in `dist/`, run `./tools/package-linux` from the checkout. The binary and native parser target the build host's architecture and libc. Build locally if your distribution has an older libc.
+
+### Controls
+
+The Linux viewer displays the map and inline diff colors. Drag to pan and use the mouse wheel to zoom around the pointer. On Wayland, continuous touchpad scrolling pans, Ctrl+scroll zooms, and pinch zoom works when the compositor provides pointer gestures. X11 can report touchpad scrolling as wheel input.
+
+Click a file to zoom in. Click a declaration or resolved reference to open its symbol graph. Hover over a code block and press E to expand or collapse it, or use Shift+E for all blocks. Click a block to visit its source. Escape returns from the graph to the map.
+
+Use Ctrl+O and Ctrl+I for back and forward, 0 to fit the view, 1 for reading scale, and + or - to zoom. Hover over a folder, file, symbol, reference or graph block to inspect it. Press `?` or click the top-left toolbar’s `?` button to toggle the controls. Hide or show Source, Tests, Fixtures and Stories to update both the map and symbol graphs. For a Git diff, run `./atlas /path/to/repo --diff main`. Press `N` or `P` to step through changes, `M` for the review map, and `R` for [reading mode](#reading-a-change).
+
+## Try it on macOS
 
 Requires a Metal-capable Mac, Swift 6 tools, npm and Node 22.12+ (or 20.19.x). From this directory:
 
@@ -43,6 +72,12 @@ This is selected static evidence, not a runtime trace. The indexer prioritizes c
 
 ## Request layout experiment
 
+Try the included route through the indexer's file discovery code on Linux or macOS.
+
+```sh
+ATLAS_FLOW="$PWD/tools/indexer-flow.json" ./atlas ./indexer
+```
+
 `ATLAS_FLOW=/absolute/path/to/route.json ./atlas <repo>` opens a hand-picked path through a full index. `1` lays it out in a row, `2` zigzags, `3` groups by worker (default). Click code to zoom, `E` to unfold, `F` to toggle. Cyan arrows cross RPC boundaries; violet marks scheduled work.
 
 The route is an ordered JSON array, not an automatically discovered trace. Each entry selects a source span and highlights the outgoing operation (or the destination on the last hop):
@@ -53,7 +88,21 @@ The route is an ordered JSON array, not an automatically discovered trace. Each 
 
 Use repository-relative paths and inclusive 1-based lines. `via` describes the incoming edge, e.g. `RPC` or `Scheduled`. Keep the route tied to the indexed revision: invalid spans are rejected but shifted lines can still be in bounds.
 
-## Check it
+## Linux checks
+
+From the checkout, run the following with a working graphics driver. The package smoke test uses Xvfb, xauth, xdotool and ImageMagick to exercise the extracted app in an isolated X11 session.
+
+```sh
+npm ci --prefix indexer
+npm test --prefix indexer
+cargo fmt --manifest-path viewer/Cargo.toml -- --check
+cargo clippy --locked --manifest-path viewer/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --release --manifest-path viewer/Cargo.toml -- --include-ignored
+./tools/package-linux
+./tools/test-linux-package
+```
+
+## macOS checks
 
 ```sh
 npm ci --prefix indexer
