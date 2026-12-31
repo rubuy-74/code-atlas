@@ -29,16 +29,21 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
         let name: String
         let detail: String
         let icon: String
+        let path: String
+        let line: Int?
+        var breadcrumb = ""
         let nameKey: String
         let detailKey: String
         let priority: Int
         let references: Int
 
-        init(target: Target, name: String, detail: String, icon: String, priority: Int, references: Int = 0) {
+        init(target: Target, name: String, detail: String, icon: String, path: String, line: Int? = nil, priority: Int, references: Int = 0) {
             self.target = target
             self.name = name
             self.detail = detail
             self.icon = icon
+            self.path = path
+            self.line = line
             self.priority = priority
             self.references = references
             nameKey = name.lowercased()
@@ -73,23 +78,49 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
             refs.filter { $0.inferred != true }.map { $0.to }
         } ?? index.calls.map { $0.to }
         let counts = references.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
-        entries = index.files.flatMap { file -> [Entry] in
+        var entries = index.files.flatMap { file -> [Entry] in
             var results: [Entry] = []
             if scope == .files {
                 let name = file.path.split(separator: "/").last.map(String.init) ?? file.path
-                results.append(Entry(target: .file(file.path), name: name, detail: file.path, icon: "doc.text", priority: 1))
+                let parent = file.path.split(separator: "/").dropLast().joined(separator: "/")
+                results.append(Entry(target: .file(file.path), name: name, detail: file.path, icon: "doc.text",
+                                     path: parent.isEmpty ? "." : parent, priority: 1))
             }
             if scope == .symbols {
                 results += file.symbols.map { symbol in
                     let line = RealLines.of(file.path, symbol.startLine)
                     return Entry(target: .symbol(symbol.id), name: symbol.name,
                                  detail: "\(symbol.kind)  \(file.path):\(line)", icon: "curlybraces",
-                                 priority: symbol.navigationPriority ?? 2,
+                                 path: file.path, line: line, priority: symbol.navigationPriority ?? 2,
                                  references: counts[symbol.id, default: 0])
                 }
             }
             return results
         }
+        let groups = Dictionary(grouping: entries.indices) { entries[$0].nameKey }
+        for group in groups.values where group.count > 1 {
+            var counts: [Substring: Int] = [:]
+            let paths = group.map { index -> [Substring] in
+                let path = entries[index].path
+                var suffixes = path.indices.reversed().compactMap { position -> Substring? in
+                    guard path[position] == "/" else { return nil }
+                    return path[path.index(after: position)...]
+                }
+                suffixes.append(path[...])
+                for suffix in suffixes { counts[suffix, default: 0] += 1 }
+                return suffixes
+            }
+            for (index, suffixes) in zip(group, paths) {
+                if let unique = suffixes.first(where: { counts[$0] == 1 }) {
+                    entries[index].breadcrumb = String(unique)
+                } else {
+                    let line = entries[index].line.map { ":\($0)" } ?? ""
+                    let path = entries[index].path
+                    entries[index].breadcrumb = "./" + path + line
+                }
+            }
+        }
+        self.entries = entries
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 580, height: 420),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         panel.title = "Quick Finder"
@@ -218,7 +249,17 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
         detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         detail.textColor = .secondaryLabelColor
         detail.lineBreakMode = .byTruncatingMiddle
-        let labels = NSStackView(views: [title, detail])
+        let heading = NSStackView(views: [title])
+        heading.orientation = .horizontal
+        heading.spacing = 12
+        if !entry.breadcrumb.isEmpty {
+            let path = NSTextField(labelWithString: entry.breadcrumb)
+            path.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            path.textColor = .secondaryLabelColor
+            path.lineBreakMode = .byTruncatingMiddle
+            heading.addArrangedSubview(path)
+        }
+        let labels = NSStackView(views: [heading, detail])
         labels.orientation = .vertical
         labels.alignment = .leading
         labels.spacing = 1

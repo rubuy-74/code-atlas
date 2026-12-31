@@ -19,6 +19,7 @@ pub struct Finder {
 struct Entry {
     target: Target,
     name: String,
+    breadcrumb: String,
     detail: String,
     name_key: String,
     detail_key: String,
@@ -43,6 +44,7 @@ impl Finder {
             entries.push(Entry {
                 target,
                 name: name.into(),
+                breadcrumb: String::new(),
                 name_key: name.to_lowercase(),
                 detail_key: detail.to_lowercase(),
                 detail,
@@ -72,6 +74,45 @@ impl Finder {
                     symbol.navigation_priority.unwrap_or(2),
                     references.get(symbol.id.as_str()).copied().unwrap_or(0),
                 );
+            }
+        }
+        // Group files and symbols separately, independent of the current query.
+        let mut groups = std::collections::HashMap::new();
+        for (i, entry) in entries.iter().enumerate() {
+            let key = (
+                matches!(entry.target, Target::File(_)),
+                entry.name_key.as_str(),
+            );
+            groups.entry(key).or_insert_with(Vec::new).push(i);
+        }
+        let duplicates: Vec<_> = groups
+            .into_values()
+            .filter(|group| group.len() > 1)
+            .collect();
+        for group in duplicates {
+            let paths: Vec<_> = group
+                .iter()
+                .map(|&i| {
+                    let (file, symbol) = match entries[i].target {
+                        Target::File(file) => (file, None),
+                        Target::Symbol(file, symbol) => (file, Some(symbol)),
+                        Target::Directory(_) => unreachable!(),
+                    };
+                    let source = &index.files[layout.files[file].source];
+                    let path = if symbol.is_some() {
+                        source.path.as_str()
+                    } else {
+                        source
+                            .path
+                            .rsplit_once('/')
+                            .map_or(".", |(parent, _)| parent)
+                    };
+                    let number = symbol.map(|j| line(source, source.symbols[j].start_line));
+                    (path, number)
+                })
+                .collect();
+            for (i, breadcrumb) in group.into_iter().zip(breadcrumbs(&paths)) {
+                entries[i].breadcrumb = breadcrumb;
             }
         }
         let mut finder = Self {
@@ -206,14 +247,24 @@ impl Finder {
             } else {
                 text(out, icon_x - 2., icon_y, 1.1, "{}", COLORS[1]);
             }
-            text(
-                out,
-                x + 43.,
-                top + 3.,
-                1.,
-                &clip(&entry.name, capacity),
-                WHITE,
-            );
+            let name_limit = if entry.breadcrumb.is_empty() {
+                capacity
+            } else {
+                capacity.saturating_sub((capacity / 2).min(entry.breadcrumb.chars().count() + 3))
+            };
+            let name = clip(&entry.name, name_limit);
+            text(out, x + 43., top + 3., 1., &name, WHITE);
+            if !entry.breadcrumb.is_empty() {
+                let used = name.chars().count() + 2;
+                text(
+                    out,
+                    x + 43. + used as f64 * 7.2,
+                    top + 4.,
+                    0.94,
+                    &clip(&entry.breadcrumb, capacity.saturating_sub(used)),
+                    MUTED,
+                );
+            }
             text(
                 out,
                 x + 43.,
@@ -226,6 +277,33 @@ impl Finder {
     }
 }
 
+fn breadcrumbs(paths: &[(&str, Option<usize>)]) -> Vec<String> {
+    let mut counts = std::collections::HashMap::new();
+    for &(path, _) in paths {
+        for suffix in suffixes(path) {
+            *counts.entry(suffix).or_insert(0) += 1;
+        }
+    }
+    paths
+        .iter()
+        .map(|&(path, number)| {
+            if let Some(unique) = suffixes(path).find(|suffix| counts[suffix] == 1) {
+                return unique.to_string();
+            }
+            match number {
+                Some(line) => format!("./{path}:{line}"),
+                None => format!("./{path}"),
+            }
+        })
+        .collect()
+}
+
+fn suffixes(path: &str) -> impl Iterator<Item = &str> {
+    path.rmatch_indices('/')
+        .map(|(i, _)| &path[i + 1..])
+        .chain(std::iter::once(path))
+}
+
 fn subsequence(name: &str, query: &str) -> bool {
     let mut name = name.chars();
     query.chars().all(|wanted| name.any(|ch| ch == wanted))
@@ -235,6 +313,22 @@ fn subsequence(name: &str, query: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn duplicate_names_use_shortest_distinguishing_path() {
+        assert_eq!(
+            breadcrumbs(&[
+                ("src/api/shared", None),
+                ("src/ui/shared", None),
+                ("src/test", None)
+            ]),
+            ["api/shared", "ui/shared", "test"]
+        );
+        assert_eq!(
+            breadcrumbs(&[("lib/a.ts", Some(3)), ("lib/a.ts", Some(8))]),
+            ["./lib/a.ts:3", "./lib/a.ts:8"]
+        );
+    }
 
     #[test]
     fn ranks_file_and_symbol_matches_and_respects_the_filtered_index() {
