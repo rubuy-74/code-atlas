@@ -31,11 +31,16 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
         let icon: String
         let nameKey: String
         let detailKey: String
-        init(target: Target, name: String, detail: String, icon: String) {
+        let priority: Int
+        let references: Int
+
+        init(target: Target, name: String, detail: String, icon: String, priority: Int, references: Int = 0) {
             self.target = target
             self.name = name
             self.detail = detail
             self.icon = icon
+            self.priority = priority
+            self.references = references
             nameKey = name.lowercased()
             detailKey = detail.lowercased()
         }
@@ -64,17 +69,23 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
 
     init(index: AtlasIndex, scope: Scope, onChoose: @escaping (Target) -> Void) {
         self.onChoose = onChoose
+        let references = index.refs.map { refs in
+            refs.filter { $0.inferred != true }.map { $0.to }
+        } ?? index.calls.map { $0.to }
+        let counts = references.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
         entries = index.files.flatMap { file -> [Entry] in
             var results: [Entry] = []
             if scope == .files {
                 let name = file.path.split(separator: "/").last.map(String.init) ?? file.path
-                results.append(Entry(target: .file(file.path), name: name, detail: file.path, icon: "doc.text"))
+                results.append(Entry(target: .file(file.path), name: name, detail: file.path, icon: "doc.text", priority: 1))
             }
             if scope == .symbols {
                 results += file.symbols.map { symbol in
                     let line = RealLines.of(file.path, symbol.startLine)
                     return Entry(target: .symbol(symbol.id), name: symbol.name,
-                                 detail: "\(symbol.kind)  \(file.path):\(line)", icon: "curlybraces")
+                                 detail: "\(symbol.kind)  \(file.path):\(line)", icon: "curlybraces",
+                                 priority: symbol.navigationPriority ?? 2,
+                                 references: counts[symbol.id, default: 0])
                 }
             }
             return results
@@ -143,6 +154,10 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
             entry.rank(query).map { ($0, offset, entry) }
         }.sorted { lhs, rhs in
             if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
+            if lhs.2.priority != rhs.2.priority { return lhs.2.priority < rhs.2.priority }
+            if lhs.2.references != rhs.2.references {
+                return lhs.2.references > rhs.2.references
+            }
             return (lhs.2.nameKey, lhs.2.detailKey, lhs.1) < (rhs.2.nameKey, rhs.2.detailKey, rhs.1)
         }.map { $0.2 }
         table.reloadData()

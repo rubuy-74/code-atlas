@@ -31,6 +31,7 @@ pub struct AtlasSymbol {
     pub name_line: Option<usize>,
     pub name_column: Option<usize>,
     pub name_end_column: Option<usize>,
+    pub navigation_priority: Option<i32>,
 }
 
 // The indexer reports one-based lines and zero-based, end-exclusive UTF-16 columns.

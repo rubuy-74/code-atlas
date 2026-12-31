@@ -22,18 +22,32 @@ struct Entry {
     detail: String,
     name_key: String,
     detail_key: String,
+    priority: i32,
+    references: usize,
 }
 
 impl Finder {
     pub fn new(layout: &Layout, index: &AtlasIndex) -> Self {
         let mut entries = Vec::new();
-        let mut add = |target, name: &str, detail: String| {
+        let mut references = std::collections::HashMap::new();
+        if let Some(refs) = &index.refs {
+            for reference in refs.iter().filter(|r| r.inferred != Some(true)) {
+                *references.entry(reference.to.as_str()).or_insert(0) += 1;
+            }
+        } else {
+            for call in &index.calls {
+                *references.entry(call.to.as_str()).or_insert(0) += 1;
+            }
+        }
+        let mut add = |target, name: &str, detail: String, priority, references| {
             entries.push(Entry {
                 target,
                 name: name.into(),
                 name_key: name.to_lowercase(),
                 detail_key: detail.to_lowercase(),
                 detail,
+                priority,
+                references,
             });
         };
         for (i, placed) in layout.files.iter().enumerate() {
@@ -42,6 +56,8 @@ impl Finder {
                 Target::File(i),
                 file.path.rsplit('/').next().unwrap_or(&file.path),
                 file.path.clone(),
+                1,
+                0,
             );
             for (j, symbol) in file.symbols.iter().enumerate() {
                 add(
@@ -53,6 +69,8 @@ impl Finder {
                         file.path,
                         line(file, symbol.start_line)
                     ),
+                    symbol.navigation_priority.unwrap_or(2),
+                    references.get(symbol.id.as_str()).copied().unwrap_or(0),
                 );
             }
         }
@@ -101,13 +119,16 @@ impl Finder {
         ranked.sort_unstable_by(|a, b| {
             let left = &self.entries[a.1];
             let right = &self.entries[b.1];
-            a.0.cmp(&b.0).then_with(|| {
-                (&left.name_key, &left.detail_key, a.1).cmp(&(
-                    &right.name_key,
-                    &right.detail_key,
-                    b.1,
-                ))
-            })
+            a.0.cmp(&b.0)
+                .then_with(|| left.priority.cmp(&right.priority))
+                .then_with(|| right.references.cmp(&left.references))
+                .then_with(|| {
+                    (&left.name_key, &left.detail_key, a.1).cmp(&(
+                        &right.name_key,
+                        &right.detail_key,
+                        b.1,
+                    ))
+                })
         });
         self.matches = ranked.into_iter().map(|(_, i)| i).collect();
         self.selected = 0;
@@ -225,7 +246,11 @@ mod tests {
                 ]},
                 {"path":"src/queue.test.ts","lines":["test()"],"symbols":[]}
             ],
-            "calls": []
+            "calls": [],
+            "refs": [
+                {"to":"queue","file":"src/queue.ts","line":1,"column":0,"endColumn":1,"inferred":true},
+                {"to":"enqueue","file":"src/queue.ts","line":1,"column":1,"endColumn":2}
+            ]
         })).unwrap();
         let layout = Layout::build(&index);
         let mut finder = Finder::new(&layout, &index);
@@ -274,9 +299,27 @@ mod tests {
         assert_eq!(finder.target(2), None);
 
         finder.scope = FinderScope::Symbols;
+        finder.query = "q".into();
+        finder.refresh();
+        assert!(matches!(finder.target(0), Some(Target::Symbol(_, 1))));
+        assert_eq!(finder.target(2), None);
         finder.query = "queue".into();
         finder.refresh();
         assert!(matches!(finder.target(0), Some(Target::Symbol(_, 0))));
+
+        // A stronger tier beats more references, but never a better text match.
+        let mut ranked = index.clone();
+        let file = std::sync::Arc::make_mut(&mut ranked.files[0]);
+        file.symbols[0].navigation_priority = Some(1);
+        file.symbols[1].navigation_priority = Some(4);
+        let mut finder = Finder::new(&layout, &ranked);
+        finder.scope = FinderScope::Symbols;
+        finder.query = "q".into();
+        finder.refresh();
+        assert!(matches!(finder.target(0), Some(Target::Symbol(_, 0))));
+        finder.query = "queue.enqueue".into();
+        finder.refresh();
+        assert!(matches!(finder.target(0), Some(Target::Symbol(_, 1))));
 
         let filtered = index.filtered([false, true, false, false]);
         let layout = Layout::build(&filtered);

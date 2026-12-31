@@ -67,6 +67,7 @@ test("CLI outputs valid AtlasIndex JSON matching Model.swift schema", (t) => {
         "nameColumn",
         "nameEndColumn",
         "nameLine",
+        "navigationPriority",
         "startLine",
       ]);
       assert.equal(typeof s.id, "string");
@@ -149,6 +150,7 @@ test("lines are 1-based inclusive and columns are UTF-16 0-based end-exclusive",
     id: "utf16.ts#target",
     name: "target",
     kind: "function",
+    navigationPriority: 1,
     startLine: 2,
     endLine: 4,
     nameLine: 2,
@@ -161,6 +163,7 @@ test("lines are 1-based inclusive and columns are UTF-16 0-based end-exclusive",
     id: "utf16.ts#caller",
     name: "caller",
     kind: "function",
+    navigationPriority: 1,
     startLine: 5,
     endLine: 5,
     nameLine: 5,
@@ -816,6 +819,7 @@ func run() {
 `,
     "internal/worker/worker.go": `package worker
 type Worker struct{}
+type Alias = Worker
 func (Worker) Run() { Start() }
 func Start() {}
 `,
@@ -829,6 +833,13 @@ func Start() {}
   t.after(() => fixture.cleanup());
 
   const index = indexDirectory(fixture.dir);
+  const symbols = index.files.flatMap((file) => file.symbols);
+  const worker = symbols.find((symbol) => symbol.name === "Worker");
+  assert.equal(worker.kind, "type");
+  assert.equal(worker.navigationPriority, 1);
+  assert.equal(symbols.find((symbol) => symbol.name === "Alias").navigationPriority, 2);
+  assert.equal(symbols.find((symbol) => symbol.name === "extra").navigationPriority, 1);
+  assert.ok(symbols.every((symbol) => !("navigationKind" in symbol)));
   assert.equal(index.files.length, 4);
   assert.deepEqual(index.calls.map(({ from, to }) => [from, to]), [
     ["internal/worker/worker.go#Worker.Run", "internal/worker/worker.go#Start"],

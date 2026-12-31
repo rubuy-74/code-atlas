@@ -17,14 +17,15 @@ import (
 )
 
 type symbol struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Kind          string `json:"kind"`
-	StartLine     int    `json:"startLine"`
-	EndLine       int    `json:"endLine"`
-	NameLine      int    `json:"nameLine"`
-	NameColumn    int    `json:"nameColumn"`
-	NameEndColumn int    `json:"nameEndColumn"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Kind           string `json:"kind"`
+	StartLine      int    `json:"startLine"`
+	EndLine        int    `json:"endLine"`
+	NameLine       int    `json:"nameLine"`
+	NameColumn     int    `json:"nameColumn"`
+	NameEndColumn  int    `json:"nameEndColumn"`
+	NavigationKind string `json:"navigationKind,omitempty"`
 }
 
 type file struct {
@@ -153,9 +154,15 @@ func (f *file) collectSymbols(positions *token.FileSet, targets map[types.Object
 			id = fmt.Sprintf("%s@%d_%d", base, line, suffix)
 		}
 		used[id] = true
+		navigationKind := ""
+		if spec, ok := node.(*ast.TypeSpec); ok && !spec.Assign.IsValid() {
+			if _, isStruct := spec.Type.(*ast.StructType); isStruct {
+				navigationKind = "struct"
+			}
+		}
 		f.Symbols = append(f.Symbols, symbol{
 			id, label, kind, positions.PositionFor(node.Pos(), false).Line,
-			positions.PositionFor(node.End()-1, false).Line, line, col, endCol,
+			positions.PositionFor(node.End()-1, false).Line, line, col, endCol, navigationKind,
 		})
 		if f.pkg != nil {
 			if object := f.pkg.info.Defs[name]; object != nil {

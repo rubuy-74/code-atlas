@@ -33,6 +33,15 @@ const adapterByExtension = new Map(
   adapters.flatMap((adapter) => adapter.extensions.map((ext) => [ext, adapter]))
 );
 
+// Lower tiers sort first. Adapters can supply a more precise navigationKind
+// when their display kind covers several kinds of declarations.
+const navigationTiers = new Map([
+  ["function", 1], ["method", 1], ["class", 1], ["struct", 1], ["table", 1], ["view", 1],
+  ["interface", 2], ["type", 2], ["enum", 2], ["module", 2],
+  ["prototype", 3], ["property", 3], ["constant", 3], ["variable", 3],
+  ["param", 4], ["file", 4],
+]);
+
 const SKIP_DIRS = new Set([
   "node_modules",
   "dist",
@@ -102,6 +111,12 @@ export function indexDirectory(rootDir, options = {}) {
       a.line - b.line || a.column - b.column || a.endColumn - b.endColumn);
   }
   if (options.diffBase) {applyDiff(absRoot, index, options.diffBase, options.all === true);}
+  for (const file of index.files) {
+    for (const symbol of file.symbols) {
+      symbol.navigationPriority ??= navigationTiers.get(symbol.navigationKind ?? symbol.kind) ?? 2;
+      if (symbol.navigationKind !== undefined) {delete symbol.navigationKind;}
+    }
+  }
   return index;
 }
 

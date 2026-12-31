@@ -66,7 +66,7 @@ Edges are static references, not runtime traces. Reads, writes, calls, callbacks
 
 ## Quick Finder
 
-Use `Ctrl+F` or the toolbar finder button for files or `Ctrl+Shift+F` for symbols only. On macOS, `Cmd+F` and `Cmd+Shift+F` also work. Type a file name, path, or symbol name such as `Queue.enqueue`. The document icon marks files, and braces mark symbols. Use the arrow keys to select a result, Enter to jump, and Escape to close the picker. A file result zooms to its sheet, and a symbol result opens its graph. `Ctrl+O` returns to the previous view.
+Use `Ctrl+F` or the toolbar finder button for files or `Ctrl+Shift+F` for symbols only. On macOS, `Cmd+F` and `Cmd+Shift+F` also work. For equally strong text matches, the finder uses the indexer’s navigation priority, then the number of resolved references. Functions and methods rank above parameters. Type a file name, path, or symbol name such as `Queue.enqueue`. The document icon marks files, and braces mark symbols. Use the arrow keys to select a result, Enter to jump, and Escape to close the picker. A file result zooms to its sheet, and a symbol result opens its graph. `Ctrl+O` returns to the previous view.
 
 The finder searches the loaded snapshot and respects Source, Tests, Fixtures, and Stories visibility. Launch with `--diff <ref> --all` to search the full indexed tree during a review.
 
