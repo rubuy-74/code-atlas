@@ -1,3 +1,6 @@
+mod finder;
+pub use finder::{Finder, FinderScope};
+
 use super::{LABEL, Point, Quad, Renderer, View, sheets::text};
 use crate::graph::Mode;
 use crate::{hit::Target, model::AtlasFile};
@@ -5,6 +8,8 @@ use crate::{hit::Target, model::AtlasFile};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Panel,
+    Find,
+    FinderRow(usize),
     Prev,
     Next,
     Back,
@@ -20,6 +25,7 @@ pub enum Action {
 
 #[derive(Default)]
 pub struct Hud {
+    pub finder: Option<Finder>,
     pub expanded: bool,
     pub hidden: [bool; 4],
     pub counts: [usize; 4],
@@ -161,6 +167,13 @@ impl Renderer {
         let card = if nav.moving() { None } else { self.card(v) };
         let hud = &mut self.hud;
         hud.buttons.clear();
+        if let Some(finder) = &hud.finder {
+            finder.draw(v, out, &mut hud.buttons);
+            for quad in &mut out[start..] {
+                quad.layer = LABEL;
+            }
+            return;
+        }
         let filtered = hud.hidden.contains(&true);
         let title = nav.graph.as_ref().map(|g| {
             if let Mode::Flow(m) = g.mode {
@@ -171,7 +184,7 @@ impl Renderer {
                 clip(&g.blocks[0].name, 22)
             }
         });
-        let w = if title.is_some() { 430. } else { 254. };
+        let w = if title.is_some() { 481. } else { 305. };
         let h = if hud.expanded { 350. } else { 40. };
         let panel = [12., 12., w, h];
         hud.panel(out, panel);
@@ -193,6 +206,7 @@ impl Renderer {
                 66.,
             ),
             (Action::In, "+", true, 30.),
+            (Action::Find, "Find", true, 47.),
             (
                 Action::Toggle,
                 if hud.expanded { "^" } else { "?" },

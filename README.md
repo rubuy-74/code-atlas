@@ -64,6 +64,12 @@ Pass any repository or subdirectory. The launcher installs the pinned parser dep
 
 Edges are static references, not runtime traces. Reads, writes, calls, callbacks, top-level uses and many relative imports resolve. There is no type checker, so `receiver.member` on a receiver of unknown type is matched by member name when at most 8 classes declare that name; those sites are labelled `name match` and listed after exact references. Very common member names (`get`, `map`, `then`, ...), dynamic dispatch and TS path aliases are not resolved. Unparseable files, dependencies, generated directories and declarations are skipped. The current glyph atlas targets printable ASCII; lines past the map's 96-column budget and non-ASCII glyphs are not faithfully displayed. Use the source file for exact text.
 
+## Quick Finder
+
+Use `Ctrl+F` or the toolbar finder button for files or `Ctrl+Shift+F` for symbols only. On macOS, `Cmd+F` and `Cmd+Shift+F` also work. Type a file name, path, or symbol name such as `Queue.enqueue`. The document icon marks files, and braces mark symbols. Use the arrow keys to select a result, Enter to jump, and Escape to close the picker. A file result zooms to its sheet, and a symbol result opens its graph. `Ctrl+O` returns to the previous view.
+
+The finder searches the loaded snapshot and respects Source, Tests, Fixtures, and Stories visibility. Launch with `--diff <ref> --all` to search the full indexed tree during a review.
+
 ## Reading a change
 
 In a diff, press `R` on a changed function (or before stepping to start with the first function). The middle shows the enclosing code with the diff. Look left for callers and state assignments; right for implementations and direct `return this.method()` helpers. Click to zoom, `E` to unfold, `G` over another changed block or double-click to read it, `Ctrl-O` to return. `N`/`P` move between functions in this mode, skipping loose edits. Exit with `R` or `Esc` to review all steps. To start at a particular title:

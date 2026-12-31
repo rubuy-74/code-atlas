@@ -68,6 +68,7 @@ final class Viewer: NSView {
     private var _transitionFrameCount = 0
     private let hoverInspector: HoverInspectorView
     private let emptyStateView: EmptyFilterStateView
+    private var quickFinder: QuickFinder?
     private let controlsPanel: ControlsPanelView
 
     private var hiddenLayers: Set<FileLayer> = []
@@ -322,6 +323,7 @@ final class Viewer: NSView {
         controlsPanel.onExitGraph = { [weak self] in self?.exitGraphAction() }
         controlsPanel.onZoomOut = { [weak self] in self?.zoomOutAction() }
         controlsPanel.onZoomReset = { [weak self] in self?.resetViewAction() }
+        controlsPanel.onFind = { [weak self] in self?.showQuickFinder() }
         controlsPanel.onZoomIn = { [weak self] in self?.zoomInAction() }
         controlsPanel.onToggleLayer = { [weak self] layer, visible in
             self?.setLayer(layer, visible: visible)
@@ -1006,9 +1008,7 @@ final class Viewer: NSView {
             openSymbolGraph(for: id)
 
         case .file(let path):
-            guard let dest = atlasScene.position(of: path, graphSymbol: nil) else { return }
-            pushJumpOrigin()
-            animateCamera(to: dest, scale: max(scale, Self.readingScale))
+            jumpToFile(path)
 
         case .graphNode(let id) where isReviewMapOpen:
             if let target = reviewSteps.firstIndex(where: { $0.id == id }) { goToReviewStep(target) }
@@ -1137,6 +1137,40 @@ final class Viewer: NSView {
         window?.makeFirstResponder(self)
     }
 
+    private func showQuickFinder(scope: QuickFinder.Scope = .files) {
+        guard let window, window.attachedSheet == nil else { return }
+        hoverInspector.clear()
+        let finder = QuickFinder(index: filteredIndex, scope: scope) { [weak self] target in
+            self?.chooseFinderTarget(target)
+        }
+        guard let panel = finder.window else { return }
+        quickFinder = finder
+        window.beginSheet(panel) { [weak self] _ in
+            self?.quickFinder = nil
+            if let self { self.window?.makeFirstResponder(self) }
+        }
+    }
+
+    private func chooseFinderTarget(_ target: QuickFinder.Target) {
+        flushPendingSceneUpdate()
+        switch target {
+        case .symbol(let id):
+            openSymbolGraph(for: id)
+        case .file(let path):
+            jumpToFile(path)
+        }
+    }
+
+    private func jumpToFile(_ path: String) {
+        guard let destination = atlasScene.position(of: path, graphSymbol: nil) else { return }
+        cancelTransition()
+        pushJumpOrigin()
+        let wasInGraph = graphSymbol != nil
+        graphSymbol = nil
+        ignoreMomentum = true
+        animateCamera(to: destination, scale: wasInGraph ? Self.readingScale : max(scale, Self.readingScale))
+    }
+
     // MARK: - Keyboard
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -1152,6 +1186,12 @@ final class Viewer: NSView {
     private func handleShortcut(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        if key == "f", flags == .command || flags == .control
+            || flags == [.command, .shift] || flags == [.control, .shift] {
+            showQuickFinder(scope: flags.contains(.shift) ? .symbols : .files)
+            return true
+        }
 
         // note: Ctrl-I is ASCII Tab; handling in performKeyEquivalent prevents AppKit key-view-loop interception
         if flags == .control {

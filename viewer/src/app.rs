@@ -9,7 +9,10 @@ use crate::{
     model::AtlasIndex,
     navigation::Navigation,
     pinch::Pinch,
-    renderer::{Renderer, hud::Action},
+    renderer::{
+        Renderer,
+        hud::{Action, Finder, FinderScope},
+    },
 };
 use anyhow::{Context, Result};
 use std::{
@@ -179,6 +182,13 @@ impl ApplicationHandler<Rebuilt> for App {
             nav.transition = None;
         }
         renderer.hud = std::mem::take(&mut gpu.renderer.hud);
+        if let Some(previous) = renderer.hud.finder.take() {
+            let mut finder = Finder::new(&layout, &index);
+            finder.scope = previous.scope;
+            finder.query = previous.query;
+            finder.refresh();
+            renderer.hud.finder = Some(finder);
+        }
         self.applied = event.hidden;
         self.layout = layout;
         self.index = index;
@@ -271,6 +281,111 @@ impl ApplicationHandler<Rebuilt> for App {
             return;
         };
         let dpi = gpu.window.scale_factor();
+        if let Some(finder) = &mut gpu.renderer.hud.finder {
+            let mut close = false;
+            let mut target = None;
+            match &event {
+                WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                    let ctrl = self.modifiers.control_key();
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) => close = true,
+                        PhysicalKey::Code(KeyCode::KeyF) if ctrl && !event.repeat => {
+                            finder.scope = if self.modifiers.shift_key() {
+                                FinderScope::Symbols
+                            } else {
+                                FinderScope::Files
+                            };
+                            finder.refresh();
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowUp) => finder.move_selection(-1),
+                        PhysicalKey::Code(KeyCode::ArrowDown) => finder.move_selection(1),
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
+                            target = finder.target(finder.selected);
+                        }
+                        PhysicalKey::Code(KeyCode::Backspace) => {
+                            finder.query.pop();
+                            finder.refresh();
+                        }
+                        _ if !ctrl && !self.modifiers.super_key() => {
+                            if let Some(input) = &event.text {
+                                finder
+                                    .query
+                                    .extend(input.chars().filter(|ch| !ch.is_control()));
+                                finder.refresh();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                WindowEvent::MouseInput {
+                    button: MouseButton::Left,
+                    state,
+                    ..
+                } => {
+                    let action = self.pointer.and_then(|point| gpu.renderer.hud.hit(point));
+                    if state.is_pressed() {
+                        self.pressed = action;
+                        return;
+                    }
+                    if let Some(Action::FinderRow(row)) =
+                        self.pressed.take().filter(|a| Some(*a) == action)
+                    {
+                        target = gpu
+                            .renderer
+                            .hud
+                            .finder
+                            .as_ref()
+                            .and_then(|finder| finder.target(row));
+                    }
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    let y = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => f64::from(*y),
+                        MouseScrollDelta::PixelDelta(delta) => delta.y,
+                    };
+                    if y != 0. {
+                        finder.move_selection(if y > 0. { -1 } else { 1 });
+                        gpu.window.request_redraw();
+                    }
+                    return;
+                }
+                WindowEvent::PinchGesture { .. } => return,
+                WindowEvent::KeyboardInput { .. } => return,
+                _ => {}
+            }
+            if matches!(
+                event,
+                WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
+            ) {
+                if close || target.is_some() {
+                    gpu.renderer.hud.finder = None;
+                }
+                if let Some(target) = target {
+                    gpu.renderer.hover = None;
+                    gpu.renderer.hovered_block = None;
+                    gpu.renderer.hits.clear();
+                    gpu.renderer.selected = None;
+                    match target {
+                        hit::Target::Symbol(i, j) => {
+                            nav.focus(Graph::build(&self.layout, &self.index, i, j))
+                        }
+                        hit::Target::File(_) => {
+                            if let Some(center) = target.destination(&self.layout) {
+                                if nav.graph.is_some() {
+                                    nav.visit(center);
+                                } else {
+                                    nav.jump(center);
+                                }
+                                gpu.renderer.selected = Some(target);
+                            }
+                        }
+                        hit::Target::Directory(_) => {}
+                    }
+                }
+                gpu.window.request_redraw();
+                return;
+            }
+        }
         let hit = |point| {
             hit::resolve(
                 &self.layout,
@@ -319,7 +434,10 @@ impl ApplicationHandler<Rebuilt> for App {
                     gpu.window.set_cursor(CursorIcon::Grabbing);
                 } else {
                     let control = gpu.renderer.hud.hit(point);
-                    let inspect = control.is_none() && self.pressed.is_none() && !nav.moving();
+                    let inspect = gpu.renderer.hud.finder.is_none()
+                        && control.is_none()
+                        && self.pressed.is_none()
+                        && !nav.moving();
                     let hover = if inspect && nav.graph.is_none() {
                         hit(point)
                     } else {
@@ -363,7 +481,8 @@ impl ApplicationHandler<Rebuilt> for App {
                     }
                     let hud = &mut gpu.renderer.hud;
                     match action {
-                        Action::Panel => return,
+                        Action::Panel | Action::FinderRow(_) => return,
+                        Action::Find => hud.finder = Some(Finder::new(&self.layout, &self.index)),
                         Action::Toggle => hud.expanded = !hud.expanded,
                         Action::Back => nav.review_history(&self.layout, &self.index, false),
                         Action::Exit => nav.exit(),
@@ -491,6 +610,20 @@ impl ApplicationHandler<Rebuilt> for App {
                     return;
                 }
                 match (ctrl, key) {
+                    (true, KeyCode::KeyF) if !event.repeat => {
+                        self.drag = None;
+                        self.pressed = None;
+                        let mut finder = Finder::new(&self.layout, &self.index);
+                        finder.scope = if self.modifiers.shift_key() {
+                            FinderScope::Symbols
+                        } else {
+                            FinderScope::Files
+                        };
+                        finder.refresh();
+                        gpu.renderer.hud.finder = Some(finder);
+                        gpu.window.request_redraw();
+                        return;
+                    }
                     (false, KeyCode::KeyF) if !event.repeat && self.index.review.is_none() => {
                         if matches!(nav.mode(), Some(Mode::Flow(_))) {
                             nav.exit()
