@@ -1,6 +1,10 @@
 # Code Atlas
 
-A read-only spatial viewer for TypeScript and JavaScript on Linux and macOS. Oxc parses source locally. The Linux viewer uses Rust and wgpu, and the macOS viewer uses Swift and Metal. Nothing from the indexed repository is executed.
+A read-only spatial viewer for TypeScript, JavaScript, Python, Go, Rust, Java, Swift, Kotlin, Bash, SQL, and C/C++ on Linux and macOS. Oxc parses JavaScript and TypeScript locally. Tree-sitter parses Python, Java, Rust, Swift, Kotlin, Bash, SQL, and C/C++ in Node.js without requiring their language toolchains. Go indexing uses the installed Go toolchain and its standard-library parser and type checker. Atlas reads Go source and uses local module information to resolve calls. It checks files for the default build context and skips Go indexing if the Go toolchain is unavailable. The Linux viewer uses Rust and wgpu, and the macOS viewer uses Swift and Metal. Nothing from the indexed repository is executed.
+
+Rust indexing maps declarations and direct calls from source. See the [language indexing evaluation plan](LANGUAGE_INDEXING_EVAL.md) for how to compare adapters and qualify support for new languages.
+
+Kotlin indexes declarations and direct local calls. Bash links functions within a script and through recognizable local `source` paths. SQL links declarations of tables and views to statements that use them. C/C++ indexes declarations and links quoted includes to local headers. These adapters read source without running shell scripts, SQL statements, or project builds.
 
 ## Linux
 

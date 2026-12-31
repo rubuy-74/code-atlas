@@ -16,7 +16,8 @@ install -m755 "$target/release/atlas-viewer" "$pkg/bin/"
 install -m755 atlas "$pkg/"
 cp README.md "$pkg/"
 cp viewer/assets/OFL.txt "$pkg/licenses/JetBrainsMono-OFL.txt"
-cp indexer/{index,reading,evidence}.mjs indexer/package{,-lock}.json "$pkg/indexer/"
+cp indexer/{index,diff,reading,evidence}.mjs indexer/package{,-lock}.json "$pkg/indexer/"
+cp -R indexer/languages "$pkg/indexer/"
 cp tools/indexer-flow.json "$pkg/tools/"
 npm ci --prefix "$pkg/indexer" --omit=dev --ignore-scripts --no-audit --no-fund
 # Check the native parser binding from the staged installation.
