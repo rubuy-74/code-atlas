@@ -442,16 +442,30 @@ impl ApplicationHandler<Rebuilt> for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                let vertical = self.modifiers.shift_key();
+                let vertical_speed = 1.5;
                 let point = self.pointer.unwrap_or(Point {
                     x: nav.size.width / 2.0,
                     y: nav.size.height / 2.0,
                 });
                 match delta {
+                    MouseScrollDelta::LineDelta(x, y) if vertical => {
+                        // Some platforms deliver Shift-scroll on the horizontal axis.
+                        nav.pan(
+                            0.0,
+                            f64::from(if y == 0.0 { x } else { y }) * 14.0 * vertical_speed,
+                        );
+                    }
                     MouseScrollDelta::LineDelta(x, 0.0) => nav.pan(x as f64 * 14.0, 0.0),
                     MouseScrollDelta::LineDelta(_, y) => nav.zoom(point, (y as f64 * 0.1).exp()),
                     MouseScrollDelta::PixelDelta(delta) => {
                         let delta = delta.to_logical::<f64>(dpi);
-                        if self.modifiers.control_key() || self.modifiers.alt_key() {
+                        if vertical {
+                            nav.pan(
+                                0.0,
+                                (if delta.y == 0.0 { delta.x } else { delta.y }) * vertical_speed,
+                            );
+                        } else if self.modifiers.control_key() || self.modifiers.alt_key() {
                             nav.zoom(point, (delta.y * 0.01).exp());
                         } else {
                             nav.pan(delta.x, delta.y);

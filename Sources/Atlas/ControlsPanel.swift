@@ -393,6 +393,7 @@ final class ControlsPanelView: NSVisualEffectView {
 
         var shortcuts: [(String, String)] = [
             ("Pan", "Drag / 2-finger scroll"),
+            ("Pan vertically", "⇧Scroll"),
             ("Zoom", "Pinch / ⌘Scroll / + −"),
             ("Fit / 100%", "0 / 1"),
             ("Focus symbol", "Click symbol / Esc"),

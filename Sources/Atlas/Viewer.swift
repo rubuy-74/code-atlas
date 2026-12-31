@@ -93,6 +93,7 @@ final class Viewer: NSView {
     private var animation: CameraAnimation?
     private var animationTimer: Timer?
     private var ignoreMomentum = false
+    private var verticalScroll = false
 
     // Gesture coalescing state
     private var needsSceneUpdate = false
@@ -1252,16 +1253,17 @@ final class Viewer: NSView {
 
     fileprivate func handleScrollWheel(_ event: NSEvent) {
         hoverInspector.clear()
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.momentumPhase.isEmpty {
             ignoreMomentum = false
+            verticalScroll = flags.contains(.shift)
             cancelTransition()
             stopAnimation()
         } else if ignoreMomentum {
             return
         }
 
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags.contains(.command) || flags.contains(.option) {
+        if !verticalScroll && (flags.contains(.command) || flags.contains(.option)) {
             let factor = exp(event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.01 : 0.1))
             let loc = convert(event.locationInWindow, from: nil)
             zoom(to: scale * factor, around: loc, coalesced: true)
@@ -1269,10 +1271,16 @@ final class Viewer: NSView {
         }
 
         let mult: CGFloat = event.hasPreciseScrollingDeltas ? 1.0 : 14.0
-        let dx = event.scrollingDeltaX * mult
-        let dy = event.scrollingDeltaY * mult
-        center.x -= dx / scale
-        center.y += dy / scale
+        let dx = event.scrollingDeltaX
+        var dy = event.scrollingDeltaY
+        if verticalScroll {
+            // AppKit can report Shift-scroll as horizontal motion.
+            if dy == 0 { dy = dx }
+            dy *= 1.5
+        } else {
+            center.x -= dx * mult / scale
+        }
+        center.y += dy * mult / scale
         scheduleCoalescedSceneUpdate()
     }
 

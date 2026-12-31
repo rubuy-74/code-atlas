@@ -172,7 +172,7 @@ impl Renderer {
             }
         });
         let w = if title.is_some() { 430. } else { 254. };
-        let h = if hud.expanded { 330. } else { 40. };
+        let h = if hud.expanded { 350. } else { 40. };
         let panel = [12., 12., w, h];
         hud.panel(out, panel);
         let mut x = 20.;
@@ -242,6 +242,7 @@ impl Renderer {
             out.push(Quad::new(25., 196., w - 26., 1., 0x30435b));
             for (i, (name, key)) in [
                 ("Pan", "Drag"),
+                ("Pan vertically", "Shift+scroll"),
                 ("Zoom", "Wheel / +/-"),
                 if matches!(nav.mode(), Some(Mode::Flow(_))) {
                     ("Flow layout", "1 / 2 / 3")
