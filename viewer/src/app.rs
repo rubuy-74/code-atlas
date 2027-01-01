@@ -4,10 +4,11 @@ use crate::{
     hit,
     layout::{
         Layout,
-        geometry::{Point, Size},
+        geometry::{Point, Rect, Size},
+        metrics::{LINE_HEIGHT, line_top},
     },
     model::AtlasIndex,
-    navigation::Navigation,
+    navigation::{ArrivalTarget, Navigation},
     pinch::Pinch,
     renderer::{
         Renderer,
@@ -537,7 +538,9 @@ impl ApplicationHandler<Rebuilt> for App {
                             self.last_click = Some((Instant::now(), point, step, i));
                             nav.zoom_block(i)
                         } else {
-                            nav.visit(block.destination(&self.layout));
+                            let line = block.destination_line(&self.layout);
+                            nav.visit(line.center());
+                            nav.mark_arrival(ArrivalTarget::Source(line));
                         }
                     }
                 } else {
@@ -550,6 +553,26 @@ impl ApplicationHandler<Rebuilt> for App {
                                     || hit.frame == hit.target.frame(&self.layout) =>
                             {
                                 nav.focus(Graph::build(&self.layout, &self.index, i, j));
+                                nav.mark_arrival(ArrivalTarget::Declaration);
+                            }
+                            hit::Target::Symbol(i, j) => {
+                                let file = &self.layout.files[i];
+                                let source = &self.index.files[file.source];
+                                let symbol = &source.symbols[j];
+                                let number = symbol
+                                    .name_line
+                                    .unwrap_or(symbol.start_line)
+                                    .clamp(1, source.lines.len().max(1));
+                                let line = Rect {
+                                    top: line_top(file.frame, number),
+                                    size: Size {
+                                        height: LINE_HEIGHT,
+                                        ..file.frame.size
+                                    },
+                                    ..file.frame
+                                };
+                                nav.jump(line.center());
+                                nav.mark_arrival(ArrivalTarget::Source(line));
                             }
                             target => {
                                 gpu.renderer.selected = Some(target);
@@ -695,7 +718,7 @@ impl ApplicationHandler<Rebuilt> for App {
                 if let Err(error) = gpu.draw(nav, &self.layout, &self.index) {
                     self.result = Err(error);
                     event_loop.exit();
-                } else if nav.moving() {
+                } else if nav.needs_redraw() {
                     gpu.window.request_redraw();
                 }
                 return;

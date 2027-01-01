@@ -13,7 +13,7 @@ mod source;
 use crate::{
     layout::{
         Layout,
-        geometry::{Point, Rect},
+        geometry::{Point, Rect, Size},
         metrics::{LINE_HEIGHT, line_top},
     },
     model::{AtlasIndex, AtlasSymbol},
@@ -71,11 +71,16 @@ impl Block {
             y: line_top(r, line),
         }
     }
-    pub fn destination(&self, layout: &Layout) -> Point {
-        let mut p = self.origin(layout, self.highlights[0]);
-        p.x = layout.files[self.file].frame.center().x;
-        p.y -= LINE_HEIGHT / 2.0;
-        p
+    pub fn destination_line(&self, layout: &Layout) -> Rect {
+        let file = layout.files[self.file].frame;
+        Rect {
+            top: line_top(file, self.highlights[0]),
+            size: Size {
+                height: LINE_HEIGHT,
+                ..file.size
+            },
+            ..file
+        }
     }
     pub fn tag_width(&self) -> f64 {
         if self.hidden() == 0 {

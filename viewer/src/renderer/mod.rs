@@ -1,7 +1,7 @@
 pub mod hud;
 mod labels;
 mod sheets;
-use crate::navigation::Navigation;
+use crate::navigation::{ArrivalTarget, Navigation};
 mod pipeline;
 mod scene;
 mod syntax;
@@ -247,6 +247,24 @@ impl Renderer {
         if let Some(hit) = self.hover {
             outline(&mut labels, &view, hit.frame, 0x65cefa);
         }
+        if let Some((ArrivalTarget::Source(line), opacity)) = view.nav.and_then(Navigation::arrival)
+        {
+            let Point { x, y } = view.camera.screen(
+                Point {
+                    x: line.left,
+                    y: line.top,
+                },
+                size,
+            );
+            arrival_line(
+                &mut labels,
+                x,
+                y,
+                line.size.width * camera.scale,
+                line.size.height * camera.scale,
+                opacity,
+            );
+        }
         labels.extend(self.labels.build(&view, &mut self.hits));
         if let Some(t) = view.nav.and_then(|nav| nav.transition.as_ref()) {
             labels.extend(sheets::build(&view, &t.graph, t.camera, Some(t), None));
@@ -347,5 +365,19 @@ fn outline(quads: &mut Vec<Quad>, view: &View, r: Rect, color: u32) {
     ] {
         edge.layer = LABEL;
         quads.push(edge);
+    }
+}
+
+fn arrival_line(quads: &mut Vec<Quad>, x: f64, y: f64, width: f64, height: f64, opacity: f64) {
+    let gold = 0xffd166;
+    let y = y - (5.0 - height).max(0.0) / 2.0;
+    let height = height.max(5.0);
+    for mut quad in [
+        Quad::new(x, y, width, height, gold).alpha(0.24 * opacity),
+        Quad::new(x, y, width, 1.5, gold).alpha(opacity),
+        Quad::new(x, y + height - 1.5, width, 1.5, gold).alpha(opacity),
+    ] {
+        quad.layer = LABEL;
+        quads.push(quad);
     }
 }
