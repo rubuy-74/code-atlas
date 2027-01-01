@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SceneKit
 
 final class Viewer: NSView {
@@ -60,6 +61,9 @@ final class Viewer: NSView {
         var progress: CGFloat
     }
     private var focusAnim: FocusAnim?
+    private let arrivalLayer = CAShapeLayer()
+    private var arrivalTarget: (id: String, graph: String?)?
+    private var arrivalPending = false
     private var lastPointer: CGPoint?
     private var lastClickedReadingNode: (symbol: String, nodeID: String, point: CGPoint)?
     private var reviewIndex: Int?
@@ -294,6 +298,12 @@ final class Viewer: NSView {
         addSubview(canvasView)
         hoverInspector.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hoverInspector)
+        let arrivalColor = NSColor(srgbRed: 1, green: 0.82, blue: 0.4, alpha: 1)
+        arrivalLayer.fillColor = arrivalColor.withAlphaComponent(0.24).cgColor
+        arrivalLayer.strokeColor = arrivalColor.cgColor
+        arrivalLayer.lineWidth = 1.5
+        arrivalLayer.opacity = 0
+        hoverInspector.layer?.insertSublayer(arrivalLayer, at: 0)
         NSLayoutConstraint.activate([
             canvasView.leadingAnchor.constraint(equalTo: leadingAnchor),
             canvasView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -401,6 +411,7 @@ final class Viewer: NSView {
         reviewIndex = nil
         visitedSteps = []
         appliedHiddenLayers = pending.hiddenLayers
+        clearArrival()
         atlasScene = pending.scene
         _filterRebuildCount += 1
 
@@ -480,8 +491,57 @@ final class Viewer: NSView {
             atlasScene.focusTransition = nil
             atlasScene.update(center: center, scale: scale, viewport: viewport, graphSymbol: graphSymbol)
         }
+        updateArrival()
         if atlasScene.hasPendingGlyphWork { scheduleCoalescedSceneUpdate() }
         updateHUD()
+    }
+
+    private func markArrival(_ id: String, graph: String? = nil) {
+        clearArrival()
+        arrivalTarget = (id, graph)
+        arrivalPending = true
+    }
+
+    private func clearArrival() {
+        arrivalTarget = nil
+        arrivalPending = false
+        arrivalLayer.removeAllAnimations()
+        arrivalLayer.path = nil
+    }
+
+    private func updateArrival() {
+        guard let target = arrivalTarget else { return }
+        guard target.graph == graphSymbol else {
+            clearArrival()
+            return
+        }
+        guard focusAnim == nil else { return }
+        if arrivalPending && animation != nil { return }
+        if !arrivalPending && arrivalLayer.animation(forKey: "arrival") == nil {
+            clearArrival()
+            return
+        }
+        guard let rect = atlasScene.arrivalRect(for: target.id, graphSymbol: target.graph) else {
+            clearArrival()
+            return
+        }
+        let origin = worldToScreen(rect.origin)
+        let height = max(5, rect.height * scale)
+        let screenRect = CGRect(
+            x: origin.x, y: origin.y + (rect.height * scale - height) / 2,
+            width: rect.width * scale, height: height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        arrivalLayer.path = CGPath(roundedRect: screenRect, cornerWidth: 2, cornerHeight: 2, transform: nil)
+        if arrivalPending {
+            arrivalPending = false
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [1, 1, 0]
+            fade.keyTimes = [0, 0.375, 1]
+            fade.duration = 1.2
+            arrivalLayer.add(fade, forKey: "arrival")
+        }
+        CATransaction.commit()
     }
 
     private func updateHUD() {
@@ -859,6 +919,7 @@ final class Viewer: NSView {
     }
 
     private func pushJumpOrigin() {
+        clearArrival()
         let state = currentCameraState()
         if backStack.last != state {
             backStack.append(state)
@@ -925,7 +986,7 @@ final class Viewer: NSView {
         applySceneUpdate()
     }
 
-    func openSymbolGraph(for symbolID: String) {
+    func openSymbolGraph(for symbolID: String, markDeclaration: Bool = false) {
         flushPendingSceneUpdate()
         guard atlasScene.symbolNeighborhood(for: symbolID) != nil else { return }
         hoverInspector.clear()
@@ -939,6 +1000,7 @@ final class Viewer: NSView {
         stopAnimation()
         ignoreMomentum = true
         graphSymbol = symbolID
+        if markDeclaration { markArrival(symbolID, graph: symbolID) }
 
         guard bounds.size.width > 0, bounds.size.height > 0 else {
             updateHUD()
@@ -1000,10 +1062,13 @@ final class Viewer: NSView {
         case .callSite(let targetID):
             guard let dest = atlasScene.position(of: targetID, graphSymbol: nil) else { return }
             pushJumpOrigin()
-            animateCamera(to: dest, scale: max(scale, Self.readingScale))
+            markArrival(targetID)
+            let line = atlasScene.arrivalRect(for: targetID, graphSymbol: nil)
+            let target = line.map { CGPoint(x: $0.midX, y: $0.midY) } ?? dest
+            animateCamera(to: target, scale: max(scale, Self.readingScale))
 
         case .symbol(let id):
-            openSymbolGraph(for: id)
+            openSymbolGraph(for: id, markDeclaration: true)
 
         case .file(let path):
             guard let dest = atlasScene.position(of: path, graphSymbol: nil) else { return }
@@ -1030,7 +1095,9 @@ final class Viewer: NSView {
                 stopAnimation()
                 ignoreMomentum = true
                 graphSymbol = nil
-                center = sourcePos
+                markArrival(id)
+                let line = atlasScene.arrivalRect(for: id, graphSymbol: nil)
+                center = line.map { CGPoint(x: $0.midX, y: $0.midY) } ?? sourcePos
                 scale = clampScale(Self.readingScale)
                 closeSymbolGraph(prevSym, graphCenter: prevCenter, graphScale: prevScale)
                 return
@@ -1057,6 +1124,7 @@ final class Viewer: NSView {
     }
 
     private func restoreExactCameraState(_ state: CameraState) {
+        clearArrival()
         if state.graphSymbol != graphSymbol {
             hoverInspector.clear()
             cancelTransition()

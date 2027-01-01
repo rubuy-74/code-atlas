@@ -663,6 +663,27 @@ final class AtlasScene {
         }
     }
 
+    func arrivalRect(for id: String, graphSymbol: String?) -> CGRect? {
+        if let graphSymbol {
+            guard let node = neighborhood(for: graphSymbol)?.nodes.first(where: { $0.id == id })
+            else { return nil }
+            guard let block = node.sourceBlock else { return node.frame }
+            let layout = ContextualSourceSheetLayout(
+                frameSize: node.frame.size, firstLine: block.firstLine,
+                lineCount: block.lines.count, highlightLine: block.highlightLine)
+            return layout.highlightRect?.offsetBy(dx: node.frame.minX, dy: node.frame.minY)
+        }
+        if let (fileIdx, symIdx) = symbolIndexByID[id] {
+            let file = files[fileIdx]
+            let line = file.symbols[symIdx].startLine
+            return blockRect(file: file.path, startLine: line, endLine: line)
+        }
+        if let ref = symbolGraph.referenceLocation(for: id) {
+            return blockRect(file: ref.file, startLine: ref.line, endLine: ref.line)
+        }
+        return nil
+    }
+
     /// World rect of a run of lines in a file sheet, full sheet width.
     func blockRect(file: String, startLine: Int, endLine: Int) -> CGRect? {
         guard let idx = fileIndexByPath[file] else { return nil }

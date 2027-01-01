@@ -5,7 +5,10 @@ use crate::{
     layout::geometry::{Point, Rect, Size},
 };
 use crate::{graph::Graph, layout::Layout, model::AtlasIndex};
-use std::{rc::Rc, time::Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone)]
 struct State {
@@ -38,6 +41,20 @@ struct Animation {
     duration: f64,
 }
 
+#[derive(Clone, Copy)]
+pub enum ArrivalTarget {
+    Declaration,
+    Source(Rect),
+}
+
+struct Arrival {
+    target: ArrivalTarget,
+    started: Option<Instant>,
+    opacity: f64,
+}
+
+const ARRIVAL_DURATION: Duration = Duration::from_millis(1200);
+
 pub struct Navigation {
     pub current: Option<usize>,
     pub visited: std::collections::HashSet<usize>,
@@ -48,6 +65,7 @@ pub struct Navigation {
     bounds: Rect,
     min_scale: f64,
     animation: Option<Animation>,
+    arrival: Option<Arrival>,
     back: Vec<State>,
     pub graph: Option<Rc<Graph>>,
     pub transition: Option<Transition>,
@@ -85,6 +103,7 @@ impl Navigation {
             bounds,
             min_scale: 0.005_f64.min(camera.scale * 0.5),
             animation: None,
+            arrival: None,
             graph: None,
             transition: None,
             back: vec![],
@@ -177,6 +196,7 @@ impl Navigation {
     }
 
     fn restore(&mut self, state: State) {
+        self.arrival = None;
         if self.graph.is_none() && state.graph.is_none() {
             self.animate(state.camera, 0.35);
             return;
@@ -238,6 +258,7 @@ impl Navigation {
     }
 
     pub fn jump(&mut self, center: Point) {
+        self.arrival = None;
         self.remember();
         self.animate(
             Camera {
@@ -261,11 +282,48 @@ impl Navigation {
         }
     }
 
+    pub fn mark_arrival(&mut self, target: ArrivalTarget) {
+        self.arrival = Some(Arrival {
+            target,
+            started: None,
+            opacity: 0.0,
+        });
+    }
+
+    pub fn arrival(&self) -> Option<(ArrivalTarget, f64)> {
+        let arrival = self.arrival.as_ref()?;
+        arrival.started?;
+        Some((arrival.target, arrival.opacity))
+    }
+
+    pub fn needs_redraw(&self) -> bool {
+        self.moving() || self.arrival.is_some()
+    }
+
     pub fn moving(&self) -> bool {
         self.animation.is_some() || self.transition.is_some()
     }
 
     pub fn tick(&mut self, now: Instant) {
+        self.tick_camera(now);
+        let settled = !self.moving();
+        if let Some(arrival) = &mut self.arrival {
+            if settled {
+                arrival.started.get_or_insert(now);
+            }
+            if let Some(started) = arrival.started {
+                let elapsed = now.duration_since(started);
+                if elapsed >= ARRIVAL_DURATION {
+                    self.arrival = None;
+                } else {
+                    let fade = (elapsed.as_secs_f64() - 0.45) / 0.75;
+                    arrival.opacity = 1.0 - fade.clamp(0.0, 1.0);
+                }
+            }
+        }
+    }
+
+    fn tick_camera(&mut self, now: Instant) {
         if let Some(t) = &mut self.transition {
             let progress =
                 now.duration_since(t.start).as_secs_f64() / if t.reduced { 0.16 } else { 0.45 };
@@ -363,6 +421,31 @@ mod tests {
         finish(&mut nav);
         nav.jump(Point::default());
         assert!(nav.forward.is_empty());
+    }
+
+    #[test]
+    fn arrival_starts_after_navigation_and_redraws_until_it_fades() {
+        let mut nav = map();
+        nav.jump(Point::default());
+        nav.mark_arrival(ArrivalTarget::Source(Rect::default()));
+        let start = nav.animation.as_ref().unwrap().start;
+        nav.tick(start + Duration::from_millis(100));
+        assert!(nav.arrival().is_none());
+
+        let landed = start + Duration::from_millis(350);
+        nav.tick(landed);
+        assert!(matches!(
+            nav.arrival(),
+            Some((ArrivalTarget::Source(_), 1.0))
+        ));
+        assert!(!nav.moving());
+        assert!(nav.needs_redraw());
+
+        nav.tick(landed + Duration::from_millis(825));
+        assert!((nav.arrival().unwrap().1 - 0.5).abs() < 1e-8);
+        nav.tick(landed + ARRIVAL_DURATION);
+        assert!(nav.arrival().is_none());
+        assert!(!nav.needs_redraw());
     }
 
     #[test]

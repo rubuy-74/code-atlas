@@ -1,8 +1,8 @@
-use super::{Camera, LABEL, Point, Quad, View, smooth, syntax};
+use super::{Camera, LABEL, Point, Quad, View, arrival_line, smooth, syntax};
 use crate::{
     graph::{Block, Graph, Mode},
     layout::metrics::{CHAR_WIDTH, LINE_HEIGHT},
-    navigation::Transition,
+    navigation::{ArrivalTarget, Navigation, Transition},
 };
 
 struct Sheet {
@@ -353,6 +353,21 @@ pub fn build(
             Mode::Map => v.nav.is_some_and(|n| n.current == Some(i)),
         };
         sheet.draw(&mut out, v, block, focus, hover == Some(i));
+        if graph.mode == Mode::Symbol && focus && transition.is_none() {
+            if let Some((ArrivalTarget::Declaration, opacity)) = v.nav.and_then(Navigation::arrival)
+            {
+                let row = block.highlights[0] - block.visible.0;
+                let top = sheet.y + (38.0 + row as f64 * LINE_HEIGHT) * sheet.scale;
+                arrival_line(
+                    &mut out,
+                    sheet.x,
+                    top,
+                    sheet.w,
+                    LINE_HEIGHT * sheet.scale,
+                    opacity,
+                );
+            }
+        }
         if graph.mode == Mode::Map && v.nav.is_some_and(|n| n.visited.contains(&i)) {
             text(
                 &mut out,
