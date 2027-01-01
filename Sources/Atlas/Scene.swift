@@ -222,6 +222,19 @@ final class AtlasScene {
         } else {
             bounds = atlasBounds
         }
+        return fittedCamera(bounds: bounds, viewport: viewport)
+    }
+
+    func folderCamera(path: String, viewport: CGSize) -> (CGPoint, CGFloat)? {
+        var bounds = CGRect.null
+        for directory in directories where directory.name == path || directory.name.hasPrefix(path + "/") {
+            bounds = bounds.union(directory.frame)
+        }
+        guard !bounds.isNull else { return nil }
+        return fittedCamera(bounds: bounds, viewport: viewport)
+    }
+
+    private func fittedCamera(bounds: CGRect, viewport: CGSize) -> (CGPoint, CGFloat) {
         guard !bounds.isEmpty, viewport.width > 0, viewport.height > 0 else {
             return (.zero, 1.0)
         }

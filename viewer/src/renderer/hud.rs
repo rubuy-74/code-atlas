@@ -1,5 +1,5 @@
 mod finder;
-pub use finder::{Finder, FinderScope};
+pub use finder::{Finder, FinderScope, FinderTarget};
 
 use super::{LABEL, Point, Quad, Renderer, View, sheets::text};
 use crate::graph::Mode;

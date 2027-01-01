@@ -1158,6 +1158,13 @@ final class Viewer: NSView {
             openSymbolGraph(for: id)
         case .file(let path):
             jumpToFile(path)
+        case .folder(let path):
+            guard let (destination, zoom) = atlasScene.folderCamera(path: path, viewport: bounds.size) else { return }
+            cancelTransition()
+            pushJumpOrigin()
+            graphSymbol = nil
+            ignoreMomentum = true
+            animateCamera(to: destination, scale: zoom)
         }
     }
 

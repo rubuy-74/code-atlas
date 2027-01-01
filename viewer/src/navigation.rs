@@ -220,6 +220,14 @@ impl Navigation {
         });
     }
 
+    pub fn visit_folder(&mut self, bounds: Rect) {
+        self.remember();
+        self.restore(State {
+            camera: Camera::fit(bounds, self.size),
+            graph: None,
+        });
+    }
+
     pub fn visit(&mut self, center: Point) {
         self.remember();
         self.restore(State {

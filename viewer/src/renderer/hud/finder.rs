@@ -1,4 +1,12 @@
 use super::*;
+use crate::layout::geometry::Rect;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FinderTarget {
+    File(usize),
+    Symbol(usize, usize),
+    Folder(Rect),
+}
 use crate::{layout::Layout, model::AtlasIndex};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,7 +25,7 @@ pub struct Finder {
 }
 
 struct Entry {
-    target: Target,
+    target: FinderTarget,
     name: String,
     breadcrumb: String,
     detail: String,
@@ -55,7 +63,7 @@ impl Finder {
         for (i, placed) in layout.files.iter().enumerate() {
             let file = &index.files[placed.source];
             add(
-                Target::File(i),
+                FinderTarget::File(i),
                 file.path.rsplit('/').next().unwrap_or(&file.path),
                 file.path.clone(),
                 1,
@@ -63,7 +71,7 @@ impl Finder {
             );
             for (j, symbol) in file.symbols.iter().enumerate() {
                 add(
-                    Target::Symbol(i, j),
+                    FinderTarget::Symbol(i, j),
                     &symbol.name,
                     format!(
                         "{}  {}:{}",
@@ -76,11 +84,36 @@ impl Finder {
                 );
             }
         }
+        let mut folders = std::collections::BTreeMap::new();
+        for directory in &layout.directories {
+            let mut path = directory.name.as_str();
+            while !path.is_empty() && path != "." {
+                folders
+                    .entry(path)
+                    .and_modify(|bounds: &mut Rect| {
+                        *bounds = bounds.union(directory.frame);
+                    })
+                    .or_insert(directory.frame);
+                let Some((parent, _)) = path.rsplit_once('/') else {
+                    break;
+                };
+                path = parent;
+            }
+        }
+        for (path, bounds) in folders {
+            add(
+                FinderTarget::Folder(bounds),
+                path.rsplit('/').next().unwrap_or(path),
+                path.to_owned(),
+                1,
+                0,
+            );
+        }
         // Group files and symbols separately, independent of the current query.
         let mut groups = std::collections::HashMap::new();
         for (i, entry) in entries.iter().enumerate() {
             let key = (
-                matches!(entry.target, Target::File(_)),
+                std::mem::discriminant(&entry.target),
                 entry.name_key.as_str(),
             );
             groups.entry(key).or_insert_with(Vec::new).push(i);
@@ -94,9 +127,15 @@ impl Finder {
                 .iter()
                 .map(|&i| {
                     let (file, symbol) = match entries[i].target {
-                        Target::File(file) => (file, None),
-                        Target::Symbol(file, symbol) => (file, Some(symbol)),
-                        Target::Directory(_) => unreachable!(),
+                        FinderTarget::File(file) => (file, None),
+                        FinderTarget::Symbol(file, symbol) => (file, Some(symbol)),
+                        FinderTarget::Folder(_) => {
+                            let parent = entries[i]
+                                .detail
+                                .rsplit_once('/')
+                                .map_or(".", |(parent, _)| parent);
+                            return (parent, None);
+                        }
                     };
                     let source = &index.files[layout.files[file].source];
                     let path = if symbol.is_some() {
@@ -136,12 +175,18 @@ impl Finder {
             .filter_map(|(i, entry)| {
                 if !matches!(
                     (self.scope, entry.target),
-                    (FinderScope::Files, Target::File(_))
-                        | (FinderScope::Symbols, Target::Symbol(_, _))
+                    (
+                        FinderScope::Files,
+                        FinderTarget::File(_) | FinderTarget::Folder(_)
+                    ) | (FinderScope::Symbols, FinderTarget::Symbol(_, _))
                 ) {
                     return None;
                 }
-                let score = if query.is_empty() || entry.name_key == query {
+                let score = if query.is_empty()
+                    || entry.name_key == query
+                    || (matches!(entry.target, FinderTarget::Folder(_))
+                        && entry.detail_key == query.trim_end_matches('/'))
+                {
                     0
                 } else if entry.name_key.starts_with(&query) {
                     1
@@ -182,7 +227,7 @@ impl Finder {
             .min(self.matches.len().saturating_sub(1));
     }
 
-    pub fn target(&self, row: usize) -> Option<Target> {
+    pub fn target(&self, row: usize) -> Option<FinderTarget> {
         self.matches.get(row).map(|&i| self.entries[i].target)
     }
 
@@ -205,7 +250,7 @@ impl Finder {
         let capacity = ((w - 60.) / 8.) as usize;
         let prompt = if self.query.is_empty() {
             match self.scope {
-                FinderScope::Files => "Find a file",
+                FinderScope::Files => "Find a file or folder",
                 FinderScope::Symbols => "Find a symbol",
             }
         } else {
@@ -218,9 +263,9 @@ impl Finder {
             y + 31.,
             0.9,
             match (self.scope, self.changed) {
-                (FinderScope::Files, false) => "Files",
+                (FinderScope::Files, false) => "Files and folders",
                 (FinderScope::Symbols, false) => "Symbols",
-                (FinderScope::Files, true) => "Files in diff snapshot",
+                (FinderScope::Files, true) => "Files and folders in diff snapshot",
                 (FinderScope::Symbols, true) => "Symbols in diff snapshot",
             },
             MUTED,
@@ -239,7 +284,10 @@ impl Finder {
             }
             let icon_x = x + 17.;
             let icon_y = top + 11.;
-            if matches!(entry.target, Target::File(_)) {
+            if matches!(entry.target, FinderTarget::Folder(_)) {
+                out.push(Quad::new(icon_x - 1., icon_y + 2., 7., 4., COLORS[2]));
+                out.push(Quad::new(icon_x - 1., icon_y + 5., 16., 11., COLORS[2]));
+            } else if matches!(entry.target, FinderTarget::File(_)) {
                 out.push(Quad::new(icon_x, icon_y, 13., 17., BLUE));
                 out.push(Quad::new(icon_x + 2., icon_y + 2., 9., 13., 0x24374b));
                 out.push(Quad::new(icon_x + 4., icon_y + 6., 5., 1., BLUE));
@@ -315,6 +363,50 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn folders_fit_descendants_and_restore_history() {
+        use crate::{camera::Camera, layout::geometry::Size, navigation::Navigation};
+        let files: Vec<_> = ["src/ui/a.ts", "src/api/b.ts", "src2/ui/c.ts"]
+            .iter()
+            .map(|path| json!({"path":path,"lines":["x"],"symbols":[]}))
+            .collect();
+        let index: AtlasIndex = serde_json::from_value(json!({"files":files,"calls":[]})).unwrap();
+        let layout = Layout::build(&index);
+        let mut finder = Finder::new(&layout, &index);
+        finder.query = "src".into();
+        finder.refresh();
+        let Some(FinderTarget::Folder(bounds)) = finder.target(0) else {
+            panic!("missing parent")
+        };
+        let frame = |name| {
+            layout
+                .directories
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap()
+                .frame
+        };
+        assert_eq!(bounds, frame("src/api").union(frame("src/ui")));
+        finder.query = "src/ui/".into();
+        finder.refresh();
+        assert_eq!(
+            finder.target(0),
+            Some(FinderTarget::Folder(frame("src/ui")))
+        );
+        let size = Size {
+            width: 900.,
+            height: 600.,
+        };
+        let mut nav = Navigation::new(layout.bounds, size);
+        let origin = nav.camera;
+        nav.visit_folder(bounds);
+        nav.tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+        assert_eq!(nav.camera, Camera::fit(bounds, size));
+        nav.history(false);
+        nav.tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+        assert_eq!(nav.camera, origin);
+    }
+
+    #[test]
     fn duplicate_names_use_shortest_distinguishing_path() {
         assert_eq!(
             breadcrumbs(&[
@@ -351,15 +443,15 @@ mod tests {
         finder.scope = FinderScope::Symbols;
         finder.query = "QUEUE".into();
         finder.refresh();
-        assert!(matches!(finder.target(0), Some(Target::Symbol(_, 0))));
+        assert!(matches!(finder.target(0), Some(FinderTarget::Symbol(_, 0))));
         finder.scope = FinderScope::Files;
         finder.query = "queue.ts".into();
         finder.refresh();
-        assert!(matches!(finder.target(0), Some(Target::File(_))));
+        assert!(matches!(finder.target(0), Some(FinderTarget::File(_))));
         finder.scope = FinderScope::Symbols;
         finder.query = "q.enq".into();
         finder.refresh();
-        assert!(matches!(finder.target(0), Some(Target::Symbol(_, 1))));
+        assert!(matches!(finder.target(0), Some(FinderTarget::Symbol(_, 1))));
         assert_eq!(finder.target(1), None);
 
         finder.query.clear();
@@ -388,18 +480,18 @@ mod tests {
         finder.scope = FinderScope::Files;
         finder.query = "queue".into();
         finder.refresh();
-        assert!(matches!(finder.target(0), Some(Target::File(_))));
-        assert!(matches!(finder.target(1), Some(Target::File(_))));
+        assert!(matches!(finder.target(0), Some(FinderTarget::File(_))));
+        assert!(matches!(finder.target(1), Some(FinderTarget::File(_))));
         assert_eq!(finder.target(2), None);
 
         finder.scope = FinderScope::Symbols;
         finder.query = "q".into();
         finder.refresh();
-        assert!(matches!(finder.target(0), Some(Target::Symbol(_, 1))));
+        assert!(matches!(finder.target(0), Some(FinderTarget::Symbol(_, 1))));
         assert_eq!(finder.target(2), None);
         finder.query = "queue".into();
         finder.refresh();
-        assert!(matches!(finder.target(0), Some(Target::Symbol(_, 0))));
+        assert!(matches!(finder.target(0), Some(FinderTarget::Symbol(_, 0))));
 
         // A stronger tier beats more references, but never a better text match.
         let mut ranked = index.clone();
@@ -410,10 +502,10 @@ mod tests {
         finder.scope = FinderScope::Symbols;
         finder.query = "q".into();
         finder.refresh();
-        assert!(matches!(finder.target(0), Some(Target::Symbol(_, 0))));
+        assert!(matches!(finder.target(0), Some(FinderTarget::Symbol(_, 0))));
         finder.query = "queue.enqueue".into();
         finder.refresh();
-        assert!(matches!(finder.target(0), Some(Target::Symbol(_, 1))));
+        assert!(matches!(finder.target(0), Some(FinderTarget::Symbol(_, 1))));
 
         let filtered = index.filtered([false, true, false, false]);
         let layout = Layout::build(&filtered);

@@ -6,14 +6,14 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
 
         var title: String {
             switch self {
-            case .files: return "Files"
+            case .files: return "Files and folders"
             case .symbols: return "Symbols"
             }
         }
 
         var prompt: String {
             switch self {
-            case .files: return "Find a file"
+            case .files: return "Find a file or folder"
             case .symbols: return "Find a symbol"
             }
         }
@@ -21,6 +21,7 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
 
     enum Target {
         case file(String)
+        case folder(String)
         case symbol(String)
     }
 
@@ -52,6 +53,7 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
 
         func rank(_ query: String) -> Int? {
             if query.isEmpty || nameKey == query { return 0 }
+            if case .folder = target, detailKey == query || detailKey + "/" == query { return 0 }
             if nameKey.hasPrefix(query) { return 1 }
             if nameKey.contains(query) { return 2 }
             if detailKey.contains(query) { return 3 }
@@ -78,11 +80,21 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
             refs.filter { $0.inferred != true }.map { $0.to }
         } ?? index.calls.map { $0.to }
         let counts = references.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        var folders = Set<String>()
         var entries = index.files.flatMap { file -> [Entry] in
             var results: [Entry] = []
             if scope == .files {
                 let name = file.path.split(separator: "/").last.map(String.init) ?? file.path
                 let parent = file.path.split(separator: "/").dropLast().joined(separator: "/")
+                var folder = parent
+                while !folder.isEmpty && folders.insert(folder).inserted {
+                    let path = folder as NSString
+                    let ancestor = path.deletingLastPathComponent
+                    results.append(Entry(target: .folder(folder), name: path.lastPathComponent,
+                                         detail: folder, icon: "folder.fill",
+                                         path: ancestor.isEmpty ? "." : ancestor, priority: 1))
+                    folder = ancestor
+                }
                 results.append(Entry(target: .file(file.path), name: name, detail: file.path, icon: "doc.text",
                                      path: parent.isEmpty ? "." : parent, priority: 1))
             }
@@ -97,7 +109,7 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
             }
             return results
         }
-        let groups = Dictionary(grouping: entries.indices) { entries[$0].nameKey }
+        let groups = Dictionary(grouping: entries.indices) { entries[$0].icon + "/" + entries[$0].nameKey }
         for group in groups.values where group.count > 1 {
             var counts: [Substring: Int] = [:]
             let paths = group.map { index -> [Substring] in
@@ -239,9 +251,13 @@ final class QuickFinder: NSWindowController, NSTextFieldDelegate, NSTableViewDat
         let entry = matches[row]
         let cell = NSTableCellView()
         let icon = NSImageView()
-        let isFile = entry.icon == "doc.text"
-        icon.image = NSImage(systemSymbolName: entry.icon, accessibilityDescription: isFile ? "File" : "Symbol")
-        icon.contentTintColor = isFile ? .systemBlue : .systemPurple
+        let label: String
+        switch entry.target {
+        case .file: label = "File"; icon.contentTintColor = .systemBlue
+        case .folder: label = "Folder"; icon.contentTintColor = .systemOrange
+        case .symbol: label = "Symbol"; icon.contentTintColor = .systemPurple
+        }
+        icon.image = NSImage(systemSymbolName: entry.icon, accessibilityDescription: label)
         icon.widthAnchor.constraint(equalToConstant: 21).isActive = true
         let title = NSTextField(labelWithString: entry.name)
         title.lineBreakMode = .byTruncatingTail

@@ -19,6 +19,19 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn union(self, other: Self) -> Self {
+        let left = self.left.min(other.left);
+        let top = self.top.max(other.top);
+        Self {
+            left,
+            top,
+            size: Size {
+                width: self.right().max(other.right()) - left,
+                height: top - self.bottom().min(other.bottom()),
+            },
+        }
+    }
+
     pub fn right(self) -> f64 {
         self.left + self.size.width
     }

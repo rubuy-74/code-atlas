@@ -82,7 +82,7 @@ final class ControlsPanelView: NSVisualEffectView {
     let zoomResetButton: NSButton
     let zoomInButton: NSButton
     private let findButton = ControlsPanelView.makeIconButton(
-        symbol: "magnifyingglass", tooltip: "Find Files (⌘F)", identifier: "hud-find-button")
+        symbol: "magnifyingglass", tooltip: "Find Files and Folders (⌘F)", identifier: "hud-find-button")
     let disclosureButton: NSButton
     let showAllButton: NSButton
 

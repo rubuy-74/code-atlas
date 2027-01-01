@@ -11,7 +11,7 @@ use crate::{
     pinch::Pinch,
     renderer::{
         Renderer,
-        hud::{Action, Finder, FinderScope},
+        hud::{Action, Finder, FinderScope, FinderTarget},
     },
 };
 use anyhow::{Context, Result};
@@ -366,10 +366,11 @@ impl ApplicationHandler<Rebuilt> for App {
                     gpu.renderer.hits.clear();
                     gpu.renderer.selected = None;
                     match target {
-                        hit::Target::Symbol(i, j) => {
+                        FinderTarget::Symbol(i, j) => {
                             nav.focus(Graph::build(&self.layout, &self.index, i, j))
                         }
-                        hit::Target::File(_) => {
+                        FinderTarget::File(i) => {
+                            let target = hit::Target::File(i);
                             if let Some(center) = target.destination(&self.layout) {
                                 if nav.graph.is_some() {
                                     nav.visit(center);
@@ -379,7 +380,7 @@ impl ApplicationHandler<Rebuilt> for App {
                                 gpu.renderer.selected = Some(target);
                             }
                         }
-                        hit::Target::Directory(_) => {}
+                        FinderTarget::Folder(bounds) => nav.visit_folder(bounds),
                     }
                 }
                 gpu.window.request_redraw();
